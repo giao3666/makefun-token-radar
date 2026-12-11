@@ -1,7 +1,7 @@
 :root{
   --ink:#0b1220; --panel:#111a2e; --panel2:#16223c; --line:#243355;
   --text:#e8eefc; --muted:#93a4c7; --faint:#64769c;
-  --teal:#2dd4bf; --teal-dim:#155e56; --amber:#f5b544; --rose:#fb7185; --sky:#60a5fa;
+  --teal:#2dd4bf; --teal-dim:#155e56; --amber:#f5b544; --rose:#fb7185; --sky:#60a5fa; --violet:#a78bfa;
   --radius:12px;
 }
 *{box-sizing:border-box}
@@ -58,6 +58,7 @@ table.board{width:100%;border-collapse:collapse;font-size:14px;min-width:880px}
 .up{color:#4ade80}.down{color:var(--rose)}.flat{color:var(--muted)}
 .chip{display:inline-block;font-size:11px;border:1px solid var(--line);color:var(--muted);border-radius:20px;padding:0 7px;margin:1px 2px 1px 0;white-space:nowrap}
 .chip.hot{color:var(--amber);border-color:#7a5a1d}
+.chip.hosted{color:var(--violet);border-color:#4c3a7a;background:#1d1638}
 .empty{padding:26px;text-align:center;color:var(--muted)}
 .drawer{position:fixed;top:0;right:0;height:100%;width:min(560px,94vw);background:#0e1830;border-left:1px solid var(--line);
   padding:18px 22px 26px;overflow:auto;z-index:5;box-shadow:-18px 0 40px rgba(0,0,0,.45)}
@@ -99,5 +100,16 @@ table.board{width:100%;border-collapse:collapse;font-size:14px;min-width:880px}
 .comp .c-name{font-weight:600;font-size:14px}
 .comp .c-mult{color:var(--teal);font-weight:700;font-size:18px}
 .comp .c-meta{color:var(--muted);font-size:12.5px}
+.comp.thin{border-style:dashed}
+.comp.thin .c-mult{color:var(--muted)}
+.scatter-block{margin-top:18px}
+.scatter{width:100%;height:auto;display:block}
+.scatter .grid{stroke:#1b2947;stroke-width:1}
+.scatter .diag{stroke:#3d5a8a;stroke-width:1;stroke-dasharray:5 5;opacity:.55}
+.scatter .axis-label{fill:var(--faint);font-size:11px}
+.scatter .diag-label{fill:#5f7fb3}
+.scatter .pt{fill:var(--teal);opacity:.75}
+.scatter .pt.watchlist{fill:var(--amber);opacity:.9}
+.scatter .pt.hosted{fill:none;stroke:var(--violet);stroke-width:1.8;opacity:1}
 .foot{margin-top:20px;color:var(--faint);font-size:12.5px;max-width:900px}
 @media (max-width:760px){body{padding:16px 12px 30px}.snapshot-meta{text-align:left}}

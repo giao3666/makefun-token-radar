@@ -191,6 +191,82 @@ const DEFAULT_PLAYBOOK: Playbook = {
   risk: 'Every pre-token protocol carries smart-contract and team risk. Cap the position, verify contract addresses from official sources, and exit if TVL falls 25% in a week without explanation.',
 };
 
+/** What the first core action costs in time and gas, appended to the core step. */
+const CORE_TIME: Record<string, string> = {
+  'Risk Curators': 'Budget about 20 minutes to compare vault allocations and a few dollars of gas on {chain} for the first deposit.',
+  Dexs: 'Budget about 15 minutes and $2-10 of gas on {chain} for the LP deposit and first swaps.',
+  'Onchain Capital Allocator': 'Budget about 20 minutes to read the strategy list and a few dollars of gas on {chain}.',
+  RWA: 'Budget 30-60 minutes including any identity check, plus a few dollars of gas on {chain}.',
+  Lending: 'Budget about 20 minutes and $2-10 of gas on {chain} for the supply, borrow and re-supply.',
+  Yield: 'Budget about 15 minutes and a few dollars of gas on {chain} for the first deposit.',
+  'Yield Aggregator': 'Budget about 20 minutes to compare strategies and a few dollars of gas on {chain}.',
+  Derivatives: 'Budget about 20 minutes to set margin alerts, plus $2-10 of gas on {chain}.',
+  CDP: 'Budget about 20 minutes and $2-10 of gas on {chain} to open and fund the position.',
+  'Basis Trading': 'Budget about 30 minutes to set up both legs and $5-15 of gas across the two venues.',
+  Chain: 'Budget about 20 minutes for the bridge transfer to settle, plus a few dollars of gas on both chains.',
+  'Staking Pool': 'Budget about 15 minutes to compare pools and a few dollars of gas on {chain}.',
+  Restaking: 'Budget about 20 minutes to review operators and a few dollars of gas on {chain}.',
+  'Collateral Markets': 'Budget about 20 minutes to read the slashing terms and a few dollars of gas on {chain}.',
+  'Liquidity Manager': 'Budget about 15 minutes and a few dollars of gas on {chain} for the first deposit.',
+  'Leveraged Farming': 'Budget about 20 minutes to set liquidation alerts, plus a few dollars of gas on {chain}.',
+  Farm: 'Budget about 15 minutes and a few dollars of gas on {chain} for the first deposit.',
+  'Anchor BTC': 'Budget about 30 minutes for the BTC transfer to confirm, plus bridge and gas fees.',
+  'Decentralized BTC': 'Budget about 20 minutes and a few dollars of gas on {chain}, including a small test redemption.',
+  CeDeFi: 'Budget about 30 minutes to read the custody terms before funding anything.',
+  'Dual-Token Stablecoin': 'Budget about 20 minutes and a few dollars of gas on {chain} for the mint and LP deposit.',
+  'Stablecoin Wrapper': 'Budget about 15 minutes and a few dollars of gas on {chain}, including a small test unwrap.',
+  'Prediction Market': 'Budget about 20 minutes to read two or three markets properly before staking anything.',
+  Payments: 'Budget about 15 minutes to fund the account; the transfers themselves cost cents on {chain}.',
+  Insurance: 'Budget about 30 minutes to read the claims terms before buying cover or underwriting.',
+  Indexes: 'Budget about 15 minutes to read the methodology and a few dollars of gas on {chain}.',
+  'Governance Incentives': 'Budget about 20 minutes for the first position and vote, plus a few dollars of gas on {chain}.',
+  'Crypto Card Issuer': 'Budget 20-40 minutes for account opening and identity checks.',
+  'OTC Marketplace': 'Budget about 30 minutes to verify the escrow contract and settle the first small trade.',
+  'Interest Rate Derivatives': 'Budget about 20 minutes to read the settlement terms and a few dollars of gas on {chain}.',
+  'Cross Chain Bridge': 'Budget about 15 minutes per route, plus bridge fees of a few dollars each.',
+  'CDP Manager': 'Budget about 20 minutes to set the target ratio and alerts, plus a few dollars of gas on {chain}.',
+  'Uncollateralized Lending': 'Budget about 30 minutes to review borrower histories before the first loan.',
+};
+const DEFAULT_CORE_TIME = 'Budget about 20 minutes and a few dollars of gas on {chain} for the first position.';
+
+/** Category-specific launch signals the monthly review watches for. */
+const WATCH_SIGNALS: Record<string, string> = {
+  'Risk Curators': 'a curator fee change, a new vault launch, or the curator publishing a points or loyalty page',
+  Dexs: 'a fee-switch vote, a new chain deployment, or the DEX publishing a points program',
+  'Onchain Capital Allocator': 'a new strategy launch, a governance forum opening, or the allocator announcing a foundation',
+  RWA: 'a new asset issuance, a redemption-window change, or the issuer announcing a governance token',
+  Lending: 'a new market listing, a risk-parameter vote, or the protocol opening a governance forum',
+  Yield: 'a new vault strategy, an auto-compound upgrade, or a points page appearing',
+  'Yield Aggregator': 'a strategy rotation announcement, a new vault, or a loyalty program',
+  Derivatives: 'a new market listing, a fee-tier change, or a points season announcement',
+  CDP: 'a stablecoin peg vote, a new collateral type, or a governance token proposal',
+  'Basis Trading': 'a funding-rate regime change, a new basis pair, or a points announcement',
+  Chain: 'a mainnet milestone, a grants program, or the chain announcing a token generation event',
+  'Staking Pool': 'a validator-set change, a fee vote, or the pool announcing a governance token',
+  Restaking: 'a new operator or service listing, a slashing-policy vote, or a points program',
+  'Collateral Markets': 'a new secured-service listing or a collateral-parameter vote',
+  'Liquidity Manager': 'a new managed-range product or a fee-sharing vote',
+  'Leveraged Farming': 'a leverage-cap change or an incentive epoch renewal',
+  Farm: 'an incentive epoch renewal or a new pool launch',
+  'Anchor BTC': 'a new BTC bridge route or a custody-model change',
+  'Decentralized BTC': 'a mint-cap change or a new collateral type',
+  CeDeFi: 'a custody-terms change or a withdrawal-policy update',
+  'Dual-Token Stablecoin': 'a peg-stability vote or a new collateral listing',
+  'Stablecoin Wrapper': 'a new partner market accepting the wrapped asset',
+  'Prediction Market': 'a new market category, a fee change, or a points season',
+  Payments: 'a new merchant integration or a fee-schedule change',
+  Insurance: 'a new cover product or a claims-policy vote',
+  Indexes: 'an index methodology change or a new index launch',
+  'Governance Incentives': 'the next incentive epoch announcement and its eligibility rules',
+  'Crypto Card Issuer': 'a new country launch or a rewards-program change',
+  'OTC Marketplace': 'a new escrow contract version or a fee change',
+  'Interest Rate Derivatives': 'a new maturity listing or a settlement-terms change',
+  'Cross Chain Bridge': 'a new route launch or a bridge contract upgrade',
+  'CDP Manager': 'a new managed-position strategy or a parameter vote',
+  'Uncollateralized Lending': 'a borrower-default report or a new credit-scoring release',
+};
+const DEFAULT_WATCH = 'a foundation announcement, a points page, or a governance token vote';
+
 /** Chains where a weekly transaction costs cents rather than dollars. */
 const CHEAP_CHAINS = new Set(['Base', 'Arbitrum', 'Optimism', 'Polygon', 'Solana', 'BSC', 'Avalanche', 'Gnosis', 'Linea', 'Scroll', 'zkSync Era', 'Mantle', 'Blast', 'Sonic', 'Berachain', 'Hyperliquid L1', 'Plasma', 'Monad']);
 
@@ -215,13 +291,20 @@ function fill(template: string, p: Protocol): string {
 }
 
 /**
- * Six concrete steps: set up, open the core position, keep it active,
- * build a public footprint, manage the risk, review on a schedule. The
- * wording varies with the protocol's chains, tier and momentum so the
- * plan reads as written for this protocol, not pasted across the board.
+ * Seven concrete steps: set up, open the core position, keep it active,
+ * build a public footprint, manage the risk, review on a schedule, and
+ * keep a launch file so a claim window is never missed. The wording
+ * varies with the protocol's chains, tier, age, hosted status and
+ * momentum so the plan reads as written for this protocol, not pasted
+ * across the board.
  */
-export function farmSteps(p: Protocol, ctx: { age: number | null; tier: 'watchlist' | 'early'; rank: number }): string[] {
+export function farmSteps(
+  p: Protocol,
+  ctx: { age: number | null; tier: 'watchlist' | 'early'; rank: number; hosted: boolean },
+): string[] {
   const playbook = PLAYBOOKS[p.category ?? ''] ?? DEFAULT_PLAYBOOK;
+  const coreTime = CORE_TIME[p.category ?? ''] ?? DEFAULT_CORE_TIME;
+  const watch = WATCH_SIGNALS[p.category ?? ''] ?? DEFAULT_WATCH;
   const chain = pickChain(p);
   const cheap = CHEAP_CHAINS.has(chain);
   const gasNote = cheap ? 'a few cents of gas per transaction' : 'budget $5-$20 of gas per transaction and batch actions';
@@ -234,12 +317,27 @@ export function farmSteps(p: Protocol, ctx: { age: number | null; tier: 'watchli
           ? `its TVL fell ${Math.abs(p.change_7d).toFixed(1)}% this week, so start at half size and add only if TVL stabilises`
           : 'its TVL is broadly steady this week, so a single first tranche is reasonable';
   const horizon = ctx.tier === 'watchlist' ? 'This protocol is on the snapshot watchlist: size it as a core position, not a lottery ticket.' : 'This protocol sits below the watchlist floor: treat it as an early position and keep the test tranche small.';
+  const footprint =
+    ctx.age !== null && ctx.age < 120
+      ? `Build the public footprint while the protocol is young: join its forum or Discord in week one, complete any testnet or quest tasks (30 minutes once), and be an early, recognisable address before any usage program is designed. ${horizon}`
+      : ctx.age !== null && ctx.age >= 730
+        ? `Build the public footprint around the position: this protocol has run for years with no token recorded, so its governance forum, delegate pages and community calls are where a future distribution would look first; vote or comment where a tokenless user can (30 minutes once, then 10 minutes a month). ${horizon}`
+        : `Build the public footprint around the position: follow the protocol's governance forum, vote or comment where a tokenless user can, and complete any official quests or testnet tasks (30 minutes once, then 10 minutes a month). ${horizon}`;
+  const hostedNote = ctx.hosted
+    ? ' Because this TVL is hosted on a parent protocol, follow the parent\'s announcements as well: launch value may accrue there first.'
+    : '';
+  const claimNote = ctx.hosted
+    ? ' Track the parent protocol\'s token announcements too; a distribution may run through the parent\'s claim page.'
+    : ctx.tier === 'watchlist'
+      ? ' A watchlist protocol\'s launch would likely be widely covered, but claim only through links from its official site.'
+      : ' Claim only through links from the protocol\'s official site; early protocols attract impersonator claim pages.';
   return [
     `Set up a wallet on ${chain} and fund it with ${sizeFor(p)} plus gas (${gasNote}); use a dedicated farming wallet, and spend 15 minutes verifying the protocol's contract addresses from its official site before signing anything.`,
-    fill(playbook.core, p),
+    `${fill(playbook.core, p)} ${fill(coreTime, p)}`,
     fill(playbook.cadence, p),
-    `Build the public footprint around the position: follow the protocol's governance forum, vote or comment where a tokenless user can, and complete any official quests or testnet tasks (30 minutes once, then 10 minutes a month). ${horizon}`,
+    footprint + hostedNote,
     `${fill(playbook.risk, p)} Entry timing: ${momentum}.`,
-    `Review monthly for 15 minutes: check TVL trend, your position's health and any launch signals (a foundation, a points page, a governance token vote). Scale up only after two clean reviews; exit fully if the protocol records a token launch you do not want to hold through.`,
+    `Review monthly for 15 minutes: check TVL trend, your position's health and any launch signals. Watch for ${watch}. Scale up only after two clean reviews; exit fully if the protocol records a token launch you do not want to hold through.`,
+    `Keep a one-page launch file for ${p.name} (10 minutes to set up, 5 minutes a month to update): the wallet addresses you farmed with, first-deposit dates and the protocol's official channels. If a token is announced, snapshots are usually taken before the announcement and claim windows run days to weeks, so the history built in steps 2-4 is what counts; do not move funds to a fresh wallet in the final month.${claimNote}`,
   ];
 }

@@ -73,20 +73,29 @@
       [DATA.scanned, 'protocols scanned in the snapshot', ''],
       [DATA.pre_token, 'record no token and pass the product filter', ''],
       [DATA.watchlist_size, 'on the house watchlist (TVL ≥ ' + fmtUsd(DATA.floor_usd) + ')', 'amber'],
-      [DATA.global_median_ratio + '×', 'global median mcap/TVL of traded protocols', ''],
+      [DATA.hosted_size, 'hosted on a parent protocol, probability-weighted on the board', ''],
+      [DATA.comps_used + ' of ' + DATA.comps_total, 'traded comps at or above $25M TVL price the multiples', ''],
       [fmtUsd(watchlistValue), 'combined implied value of the watchlist', 'amber']
     ];
+    document.getElementById('size-slope-note').textContent = DATA.size_slope + '× per log of TVL';
+    document.getElementById('size-ref-note').textContent = fmtUsd(DATA.size_ref_usd);
     document.getElementById('stats').innerHTML = stats.map(function (s) {
       return '<div class="stat"><div class="n ' + s[2] + '">' + s[0] + '</div><div class="l">' + s[1] + '</div></div>';
     }).join('');
   }
 
   function renderComps() {
-    var shown = DATA.comps.filter(function (c) { return c.traded > 0; }).slice(0, 12);
+    var onBoard = {};
+    rows.forEach(function (r) { onBoard[r.category] = true; });
+    var shown = DATA.comps.filter(function (c) { return onBoard[c.category]; });
     document.getElementById('comps-grid').innerHTML = shown.map(function (c) {
-      return '<div class="comp"><div class="c-name">' + esc(c.category) + '</div>' +
+      var meta = c.traded === 0
+        ? 'no comp at or above $25M TVL · global median applied'
+        : 'median ' + c.median_ratio + '× at reference size over ' + c.traded + ' comp' + (c.traded === 1 ? '' : 's') +
+          (c.traded < 3 ? ' · thin, shrunk hard toward the global median' : '');
+      return '<div class="comp' + (c.traded < 3 ? ' thin' : '') + '"><div class="c-name">' + esc(c.category) + '</div>' +
         '<div class="c-mult">' + c.multiple + '×</div>' +
-        '<div class="c-meta">multiple applied · median ' + c.median_ratio + '× over ' + c.traded + ' traded protocol' + (c.traded === 1 ? '' : 's') + '</div></div>';
+        '<div class="c-meta">' + meta + '</div></div>';
     }).join('');
   }
 
@@ -124,6 +133,40 @@
       Math.round(top10 / total * 100) + '%). Value concentrates where TVL already is; the early tier is where a small position buys the most optionality per dollar.';
   }
 
+  // Log-log scatter of TVL against implied value. Flat-multiple diagonals
+  // make the size factor visible: at the same category multiple, a bigger
+  // protocol lands further below its diagonal than a smaller one.
+  function renderScatter() {
+    var W = 920, H = 330, padL = 58, padR = 14, padT = 12, padB = 34;
+    var xMin = 6.5, xMax = 9.6, yMin = 6.0, yMax = 8.4; // log10 dollars
+    function X(v) { return padL + (Math.log10(v) - xMin) / (xMax - xMin) * (W - padL - padR); }
+    function Y(v) { return H - padB - (Math.log10(v) - yMin) / (yMax - yMin) * (H - padT - padB); }
+    var svg = '<svg class="scatter" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Scatter plot of TVL against implied value">';
+    [0.03, 0.1, 0.3, 1].forEach(function (m) {
+      var lm = Math.log10(m);
+      var lx1 = Math.max(xMin, yMin - lm), lx2 = Math.min(xMax, yMax - lm);
+      if (lx2 <= lx1) return;
+      svg += '<line x1="' + X(Math.pow(10, lx1)) + '" y1="' + Y(Math.pow(10, lx1 + lm)) + '" x2="' + X(Math.pow(10, lx2)) + '" y2="' + Y(Math.pow(10, lx2 + lm)) + '" class="diag"/>' +
+        '<text x="' + (X(Math.pow(10, lx2)) - 4) + '" y="' + (Y(Math.pow(10, lx2 + lm)) - 4) + '" class="axis-label diag-label" text-anchor="end">' + m + '× TVL</text>';
+    });
+    [1e7, 1e8, 1e9].forEach(function (v) {
+      svg += '<line x1="' + X(v) + '" y1="' + padT + '" x2="' + X(v) + '" y2="' + (H - padB) + '" class="grid"/>' +
+        '<text x="' + X(v) + '" y="' + (H - 12) + '" class="axis-label" text-anchor="middle">' + fmtUsd(v) + '</text>';
+    });
+    [1e6, 1e7, 1e8].forEach(function (v) {
+      svg += '<line x1="' + padL + '" y1="' + Y(v) + '" x2="' + (W - padR) + '" y2="' + Y(v) + '" class="grid"/>' +
+        '<text x="' + (padL - 6) + '" y="' + (Y(v) + 3) + '" class="axis-label" text-anchor="end">' + fmtUsd(v) + '</text>';
+    });
+    svg += '<text x="' + (W / 2) + '" y="' + (H - 1) + '" class="axis-label" text-anchor="middle">TVL (log scale)</text>';
+    rows.forEach(function (r) {
+      var cls = r.tier === 'watchlist' ? 'pt watchlist' : 'pt early';
+      svg += '<circle cx="' + X(r.tvl_usd).toFixed(1) + '" cy="' + Y(r.implied_value_usd).toFixed(1) + '" r="' + (r.hosted ? 4.4 : 3.2) + '" class="' + cls + (r.hosted ? ' hosted' : '') + '">' +
+        '<title>#' + r.rank + ' ' + esc(r.name) + ' — ' + fmtUsd(r.implied_value_usd) + ' on ' + fmtUsd(r.tvl_usd) + ' TVL</title></circle>';
+    });
+    svg += '</svg>';
+    document.getElementById('scatter').innerHTML = svg;
+  }
+
   // ---------- board ----------
 
   function momentumMatch(row) {
@@ -141,7 +184,8 @@
       if (q && r.name.toLowerCase().indexOf(q) < 0 && r.slug.indexOf(q) < 0) return false;
       if (state.cat && r.category !== state.cat) return false;
       if (state.chain && r.chains.indexOf(state.chain) < 0) return false;
-      if (state.tier && r.tier !== state.tier) return false;
+      if (state.tier === 'hosted') { if (!r.hosted) return false; }
+      else if (state.tier && r.tier !== state.tier) return false;
       return momentumMatch(r);
     });
     var by = {
@@ -162,7 +206,8 @@
 
   function signalChips(row) {
     return row.signals.map(function (s) {
-      return '<span class="chip' + (s === 'watchlist' || s === 'surging' ? ' hot' : '') + '">' + esc(s) + '</span>';
+      var cls = s === 'watchlist' || s === 'surging' ? ' hot' : s === 'hosted' ? ' hosted' : '';
+      return '<span class="chip' + cls + '">' + esc(s) + '</span>';
     }).join('');
   }
 
@@ -197,21 +242,25 @@
     if (!r) return;
     state.detail = slug;
     var compLine = r.comp_median_ratio === null
-      ? 'no traded comp in this category; global median applied'
-      : 'category median ' + r.comp_median_ratio + '× over ' + r.comp_traded + ' traded, shrunk toward the global median';
+      ? 'no comp at or above $25M TVL in this category; global median applied'
+      : 'category median ' + r.comp_median_ratio + '× at the ' + fmtUsd(DATA.size_ref_usd) + ' reference size over ' + r.comp_traded + ' comp' + (r.comp_traded === 1 ? '' : 's') + ', shrunk toward the global median';
     var html =
-      '<div class="d-rank">Rank #' + r.rank + ' · ' + r.tier + '</div>' +
+      '<div class="d-rank">Rank #' + r.rank + ' · ' + r.tier + (r.hosted ? ' · hosted' : '') + '</div>' +
       '<div class="d-name">' + esc(r.name) + '</div>' +
-      '<div class="d-sub">' + esc(r.slug) + ' · ' + esc(r.category) + ' · records no token in this snapshot</div>' +
+      '<div class="d-sub">' + esc(r.slug) + ' · ' + esc(r.category) + ' · records no token in this snapshot' +
+        (r.siblings > 0 ? ' · one of ' + (r.siblings + 1) + ' ' + esc(r.brand) + ' entries on this board (combined TVL ' + fmtUsd(r.brand_tvl_usd) + ')' : '') + '</div>' +
       '<div class="d-value">' + fmtFull(r.implied_value_usd) + '</div>' +
-      '<div class="d-value-label">Implied launch value (model claim)</div>' +
+      '<div class="d-value-label">Implied launch value — expected circulating market cap at launch' + (r.hosted ? ', probability-weighted at ' + r.standalone_factor + '×' : '') + ' (model claim)</div>' +
       '<div class="eq">' +
         '<div class="row"><span>TVL</span><span>' + fmtFull(r.tvl_usd) + '</span></div>' +
-        '<div class="row"><span>× category multiple (' + compLine + ')</span><span>' + r.multiple + '×</span></div>' +
+        '<div class="row"><span>× category multiple (' + compLine + ')</span><span>' + r.category_multiple + '×</span></div>' +
+        '<div class="row"><span>× size factor (TVL vs the ' + fmtUsd(DATA.size_ref_usd) + ' reference, slope ' + DATA.size_slope + ')</span><span>' + r.size_factor + '×</span></div>' +
         '<div class="row"><span>× momentum (7d ' + fmtPct(r.change_7d) + ')</span><span>' + r.momentum_factor + '×</span></div>' +
         '<div class="row"><span>× maturity (' + fmtAge(r.age_days) + ' tracked, no token)</span><span>' + r.maturity_factor + '×</span></div>' +
         '<div class="row"><span>× chain breadth (' + r.chains.length + ' chains)</span><span>' + r.breadth_factor + '×</span></div>' +
+        '<div class="row"><span>× standalone-launch probability (' + (r.hosted ? 'hosted on a parent protocol; expected-value weighting' : 'independent protocol') + ')</span><span>' + r.standalone_factor + '×</span></div>' +
         '<div class="row total"><span>Implied value</span><span>' + fmtFull(r.implied_value_usd) + '</span></div>' +
+        (r.hosted ? '<div class="row"><span>value before standalone weighting</span><span>' + fmtFull(r.pre_discount_value_usd) + '</span></div>' : '') +
       '</div>' +
       '<div class="facts">' +
         fact('TVL', fmtFull(r.tvl_usd)) +
@@ -296,6 +345,7 @@
   readHash();
   renderMeta();
   renderShape();
+  renderScatter();
   renderComps();
   bindControls();
   renderBoard();
