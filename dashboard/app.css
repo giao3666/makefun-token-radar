@@ -67,7 +67,9 @@ table.board{width:100%;border-collapse:collapse;font-size:14px;min-width:880px}
 .d-rank{color:var(--amber);font-weight:700;font-size:13px;text-transform:uppercase;letter-spacing:.08em}
 .d-name{font-size:23px;margin:4px 0 2px}
 .d-sub{color:var(--muted);font-size:13.5px}
-.d-value{font-size:26px;font-weight:800;color:var(--teal);margin:14px 0 2px}
+.d-value{font-size:30px;font-weight:800;color:var(--teal);margin:14px 0 2px}
+.d-fdv{font-size:15px;font-weight:700;color:var(--amber);margin:4px 0 10px}
+.val{font-size:15px;font-weight:700;color:var(--teal)}
 .d-value-label{color:var(--muted);font-size:12.5px;text-transform:uppercase;letter-spacing:.07em}
 .eq{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:10px 13px;margin:10px 0;font-size:14px}
 .eq .row{display:flex;justify-content:space-between;gap:12px;padding:3px 0}

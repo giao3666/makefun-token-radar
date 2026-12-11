@@ -25,7 +25,7 @@ const PLAYBOOKS: Record<string, Playbook> = {
   'Risk Curators': {
     core: 'Deposit {size} into one of {name}\'s curated vaults on {chain}; pick a vault whose allocations you can read on-chain, and note the curator fee before confirming.',
     cadence: 'Check the vault allocation weekly and add a small top-up after weeks the vault holds its TVL, so your deposit history shows persistence rather than one entry.',
-    risk: 'Curator risk is real: a bad allocation can lose principal. Cap exposure to capital you can lock for 3+ months and exit if the vault\'s top allocation leaves blue-chip markets.',
+    risk: 'Curator risk is real: a bad allocation can lose principal. Cap exposure to capital you can lock 3+ months; exit if the top allocation leaves blue-chip markets.',
     setupWork: 'to compare vault allocations and confirm the first deposit',
     channelStyle: 'defi',
   },
@@ -37,7 +37,7 @@ const PLAYBOOKS: Record<string, Playbook> = {
     channelStyle: 'defi',
   },
   'Onchain Capital Allocator': {
-    core: 'Deposit {size} into {name}\'s allocator vault on {chain} and record which strategies it routes to; allocators reward depositors who stay through a market swing.',
+    core: 'Deposit {size} into {name}\'s allocator vault on {chain} and record which strategies it routes to; staying through a market swing is the clearest persistence signal for an allocator.',
     cadence: 'Review the strategy mix bi-weekly and top up in tranches rather than one lump, building a deposit ladder across different market weeks.',
     risk: 'Allocator strategies can lever or chase yield. Read the strategy list before depositing and exit if routing shifts to markets you cannot verify.',
     setupWork: 'to inspect the strategy list and fund the vault',
@@ -150,7 +150,7 @@ const PLAYBOOKS: Record<string, Playbook> = {
   },
   'Decentralized BTC': {
     core: 'Mint or buy {size} of {name}\'s decentralized BTC on {chain} and deploy it in one DeFi market so the address shows both holding and usage.',
-    cadence: 'Hold for a full quarter and transact periodically; decentralized-BTC footprints reward holders who also supply liquidity or collateral.',
+    cadence: 'Hold for a full quarter and transact periodically; decentralized-BTC footprints typically weight holders who also supply liquidity or collateral.',
     risk: 'Collateral backing varies across designs. Read mint/redemption mechanics first and test a small redemption before scaling.',
     setupWork: 'including a small test redemption check',
     channelStyle: 'defi',
@@ -198,7 +198,7 @@ const PLAYBOOKS: Record<string, Playbook> = {
     channelStyle: 'defi',
   },
   Indexes: {
-    core: 'Buy {size} of {name}\'s index product on {chain} and hold it; index footprints reward holding duration and steady balance.',
+    core: 'Buy {size} of {name}\'s index product on {chain} and hold it; index footprints typically weight holding duration and steady balance.',
     cadence: 'Add small follow-on tranches periodically and audit constituent weights quarterly; steady accumulation beats churning.',
     risk: 'Indexes inherit constituent plus issuer risk. Read rebalancing rules and exit if constituents shift to assets you would not hold directly.',
     setupWork: 'to read index methodology and execute the purchase',
@@ -212,7 +212,7 @@ const PLAYBOOKS: Record<string, Playbook> = {
     channelStyle: 'defi',
   },
   'Crypto Card Issuer': {
-    core: 'If {name} serves your country, open an account, fund {size} on {chain} and make genuine small purchases over month 1; card footprints are spend history.',
+    core: 'Open an account if {name} serves your country, fund {size} on {chain} and make genuine small purchases over month 1; card footprints are spend history.',
     cadence: 'Spend small amounts weekly off-chain and top up on-chain monthly; issuers track active months and verified spend.',
     risk: 'Card programs carry issuer freeze and geo-restriction risk. Keep prepaid balances below one month of ordinary spending.',
     setupWork: 'for account onboarding, KYC checks and initial funding',
@@ -241,7 +241,7 @@ const PLAYBOOKS: Record<string, Playbook> = {
   },
   'CDP Manager': {
     core: 'Open a managed CDP position through {name} on {chain} with {size} of collateral and inspect automation parameters before confirming.',
-    cadence: 'Audit the managed collateral ratio monthly and hold through a full quarter; managed-CDP footprints reward duration and collateral depth.',
+    cadence: 'Audit the managed collateral ratio monthly and hold through a full quarter; managed-CDP footprints typically weight duration and collateral depth.',
     risk: 'Automation can lag in sharp drawdowns. Set conservative target ratios, keep personal alerts active, and stay ready to repay manually.',
     setupWork: 'to configure target ratios and personal liquidation alerts',
     channelStyle: 'defi',
@@ -445,6 +445,10 @@ function gasMoney(n: number): string {
   return `$${Math.round(n)}`;
 }
 
+function signedPct(n: number): string {
+  return `${n > 0 ? '+' : ''}${n.toFixed(1)}%`;
+}
+
 function usdShort(n: number): string {
   const safe = Number.isFinite(n) && n > 0 ? n : 0;
   if (safe >= 1e9) return `$${(safe / 1e9).toFixed(2)}B`;
@@ -463,16 +467,16 @@ function momentumBucket(p: Protocol): MomentumBucket {
 
 type AgeBucket = 'new' | 'mid' | 'seasoned' | 'unknown';
 function ageBucket(age: number | null): AgeBucket {
-  if (age === null || !Number.isFinite(age)) return 'unknown';
+  if (age === null || !Number.isFinite(age) || age < 0) return 'unknown';
   if (age < 120) return 'new';
   if (age >= 730) return 'seasoned';
   return 'mid';
 }
 
 /**
- * Computes exact tranche sizes that always sum to `target`.
- * On high-gas L1 chains with small targets, consolidates entry so gas does
- * not consume an unreasonable fraction of capital.
+ * Computes exact positive tranche sizes that always sum to `target`.
+ * On high-gas L1 chains with high fee drag, or for small targets (<= $100),
+ * consolidates entry so gas and ticket fragmentation stay bounded.
  */
 function buildTranches(target: number, mom: MomentumBucket, consolidateForGas: boolean): number[] {
   if (consolidateForGas || target <= 100) return [target];
@@ -544,8 +548,11 @@ export function farmPlan(
   const monthlyGasHigh = effectiveTxPerMonth * tier.high;
   const firstEntryGasLow = tier.low * (tier.rank === 2 ? 2 : 3);
   const firstEntryGasHigh = tier.high * (tier.rank === 2 ? 2 : 3);
+  const costCapUsd = target * 0.03;
   const highGasDrag = isHighGasChain && target > 0 && (firstEntryGasHigh / target > 0.08 || monthlyGasHigh / target > 0.05);
-  const consolidateForGas = highGasDrag && target <= 500;
+  const consolidateForGas = highGasDrag;
+  const entryExceedsCapLow = firstEntryGasLow > costCapUsd;
+  const entryExceedsCapHigh = !entryExceedsCapLow && firstEntryGasHigh > costCapUsd;
 
   const tranches = buildTranches(target, mom, consolidateForGas);
   const tranche1 = tranches[0]!;
@@ -571,48 +578,56 @@ export function farmPlan(
   const ageSummary =
     ageB === 'unknown'
       ? 'no listing date reported'
-      : `tracked ${ctx.age}d since ${p.listed_at}`;
+      : p.listed_at
+        ? `tracked ${ctx.age}d since ${p.listed_at}`
+        : `tracked ${ctx.age}d`;
 
   // Step 1: dedicated wallet, cheapest chain, tranche-1 funding, gas reserve, unified setup budget.
-  const gasDragStep1 = highGasDrag
-    ? ` Gas drag is material at ${money(target)} on ${chain}: transact only in off-peak windows.`
-    : '';
-  const step1 = `Rank #${ctx.rank}: open a dedicated wallet for ${p.name} (${chainSummary}; ${ageSummary}). ${chainPlan.charAt(0).toUpperCase() + chainPlan.slice(1)}. Fund ${money(tranche1)} for tranche 1 (target ${money(target)} inside ${sizeFor(p, ctx.hosted)}${hostedCapNote}) plus a ${money(tier.reserve)} gas reserve. Block ${setupMinutes} min in week 0: 15 min to verify official contracts and ${profile.setupMinutes} min for Step 3.${gasDragStep1}`;
+  const gasDragStep1 = entryExceedsCapLow
+    ? ` Fee warning: at ${money(target)} on ${chain}, even low-end entry gas (${gasMoney(firstEntryGasLow)}) exceeds the 3% cost cap (${gasMoney(costCapUsd)}) — wait for off-peak fees, size up only if liquidity justifies it, or skip until an L2 launches.`
+    : highGasDrag
+      ? ` Gas drag is material at ${money(target)} on ${chain}: transact only in off-peak windows so cumulative costs stay under the 3% cap (${gasMoney(costCapUsd)}).`
+      : '';
+  const step1 = `Open a dedicated wallet for ${p.name} — rank #${ctx.rank} on this board, ${chainSummary}, ${ageSummary}. ${chainPlan.charAt(0).toUpperCase() + chainPlan.slice(1)}. Fund ${money(tranche1)} for tranche 1 (target ${money(target)} inside ${sizeFor(p, ctx.hosted)}${hostedCapNote}) plus a ${money(tier.reserve)} gas reserve. Block ${setupMinutes} min in week 0: 15 min to verify official contracts and start your Step 8 launch file, plus ${profile.setupMinutes} min for Step 3.${gasDragStep1}`;
 
   // Step 2: exact tranche pacing driven by momentum, age and gas economics.
+  const singleTrancheMomNote =
+    mom === 'cooling'
+      ? `7d TVL fell ${Math.abs(p.change_7d!).toFixed(1)}% — wait for a neutral week (> -5%) before funding`
+      : mom === 'surging'
+        ? `7d TVL rose +${p.change_7d!.toFixed(1)}% — wait for flows to cool if another +25% week prints`
+        : mom === 'unreported'
+          ? '7d TVL is unreported — observe two weeks of live TVL before funding'
+          : `7d TVL is ${signedPct(p.change_7d!)}`;
+
   let paceText: string;
   if (consolidateForGas) {
-    const momNote =
-      mom === 'cooling'
-        ? `7d TVL fell ${Math.abs(p.change_7d!).toFixed(1)}% — wait for a neutral week (> -5%) before funding`
-        : mom === 'surging'
-          ? `7d TVL rose ${p.change_7d!.toFixed(1)}% — wait for flows to cool if another +25% week prints`
-          : mom === 'unreported'
-            ? '7d TVL is unreported — observe two weeks of live TVL before funding'
-            : `7d TVL is ${p.change_7d!.toFixed(1)}%`;
-    paceText = `On ${chain}, splitting ${money(target)} into tranches wastes gas (${gasMoney(firstEntryGasLow)}-${gasMoney(firstEntryGasHigh)} per entry), so enter in one consolidated ${money(target)} tranche (${momNote}).`;
+    paceText = `Consolidate into one ${money(target)} tranche on ${chain}: splitting wastes gas (${gasMoney(firstEntryGasLow)}-${gasMoney(firstEntryGasHigh)} per entry), so enter in one move (${singleTrancheMomNote}).`;
+  } else if (tranches.length === 1) {
+    paceText = `Deploy the full ${money(target)} target in one tranche rather than splitting sub-$50 tickets (${singleTrancheMomNote}).`;
   } else if (mom === 'surging') {
     const schedule =
       tranches.length === 3
         ? `${money(tranches[0]!)} in week 0, ${money(tranches[1]!)} in week 2, ${money(tranches[2]!)} in week 4`
         : `${money(tranches[0]!)} in week 0 and ${money(tranches[1]!)} in week 2`;
-    paceText = `7d TVL jumped +${p.change_7d!.toFixed(1)}%, so avoid chasing: split the ${money(target)} target into ${schedule}, pausing follow-on tranches if another +25% week prints.`;
+    paceText = `Enter in tranches, do not chase the spike: 7d TVL jumped +${p.change_7d!.toFixed(1)}%, so split the ${money(target)} target into ${schedule} and pause follow-on tranches if another +25% week prints.`;
   } else if (mom === 'growing') {
-    paceText = `7d TVL rose +${p.change_7d!.toFixed(1)}%: enter ${money(tranches[0]!)} in week 0 and the remaining ${money(tranches[1]!)} in week 2 if TVL holds, reaching the ${money(target)} target.`;
+    paceText = `Enter ${money(tranches[0]!)} in week 0 and the remaining ${money(tranches[1]!)} in week 2: 7d TVL rose +${p.change_7d!.toFixed(1)}%, so momentum is with you — reach the ${money(target)} target while TVL holds.`;
   } else if (mom === 'steady') {
-    paceText = `7d TVL is steady (${p.change_7d!.toFixed(1)}%): deploy ${money(tranches[0]!)} in week 0 and the remaining ${money(tranches[1]!)} in week 3 to reach ${money(target)} without timing one day.`;
+    const steadyLabel = p.change_7d! <= -5 ? 'modestly soft' : 'steady';
+    paceText = `Deploy ${money(tranches[0]!)} in week 0 and the remaining ${money(tranches[1]!)} in week 3: 7d TVL is ${steadyLabel} (${signedPct(p.change_7d!)}), so build to ${money(target)} on schedule instead of timing one day.`;
   } else if (mom === 'cooling') {
     const followOn =
       tranches.length === 3
         ? `${money(tranches[1]!)} then ${money(tranches[2]!)}`
         : `${money(tranches[1]!)}`;
-    paceText = `7d TVL fell ${Math.abs(p.change_7d!).toFixed(1)}%, so start with a ${money(tranches[0]!)} test tranche only; add ${followOn} (to ${money(target)}) only after full weeks above -5% 7d change.`;
+    paceText = `Start small and let TVL prove itself: 7d TVL fell ${Math.abs(p.change_7d!).toFixed(1)}%, so open with a ${money(tranches[0]!)} test tranche only and add ${followOn} (to ${money(target)}) after full weeks above -5% 7d change.`;
   } else {
     const followOn =
       tranches.length === 3
         ? `${money(tranches[1]!)} then ${money(tranches[2]!)}`
         : `${money(tranches[1]!)}`;
-    paceText = `7d TVL is unreported: start with a ${money(tranches[0]!)} test tranche and add ${followOn} (to ${money(target)}) only after observing two live weeks of stable TVL.`;
+    paceText = `Start with a ${money(tranches[0]!)} test tranche: 7d TVL is unreported, so watch two live weeks of stable TVL first, then add ${followOn} to reach ${money(target)}.`;
   }
   const agePacing =
     ageB === 'new'
@@ -642,24 +657,28 @@ export function farmPlan(
       : '';
   const extraWatch =
     mom === 'cooling'
-      ? ' While TVL is cooling, check twice weekly and pause additions until 7d flow turns neutral.'
+      ? ` While TVL is cooling, split the ~${profile.weeklyMinutes} min/week across two brief checks and pause additions until 7d flow turns neutral.`
       : ageB === 'new'
-        ? ' Pair weekly checks with a 10-min bi-weekly thesis check during months 1-2.'
-        : ' Run checks on a fixed weekday so activity looks organic rather than bursty.';
-  const step4 = `${playbook.cadence} Budget ~${profile.weeklyMinutes} min/week and ~${effectiveTxPerMonth} on-chain tx/month (${gasMoney(monthlyGasLow)}-${gasMoney(monthlyGasHigh)}/month on ${chain}), logging TVL vs. ${usdShort(safeTvl)}.${batchCadenceNote}${extraWatch}`;
+        ? ' Fold a quick thesis re-check into every second weekly check during months 1-2.'
+        : ' Run checks on a fixed weekday so your history reads as steady use.';
+  const step4 = `${playbook.cadence} Budget ~${profile.weeklyMinutes} min/week and ~${effectiveTxPerMonth} on-chain tx/month (${gasMoney(monthlyGasLow)}-${gasMoney(monthlyGasHigh)}/month on ${chain}), logging TVL vs. ${safeTvl > 0 ? usdShort(safeTvl) : 'entry-day TVL'}.${batchCadenceNote}${extraWatch}`;
 
-  // Step 5: monthly review, gated scale-up (respecting cap & hosted status), multi-chain split.
+  // Step 5: monthly review, gated scale-up (respecting cap & hosted status), gas-aware multi-chain split.
   const scaleStep = round50(target * 0.25);
   const scaleRule = ctx.hosted
     ? `Because TVL is hosted on a parent protocol, do not scale above ${money(size.high)}; track parent announcements in the same review since value may accrue there first.`
     : `Scale by ${money(scaleStep)} only after two clean reviews and never past the ${money(size.high)} cap; any failed review freezes additions for 30 days.`;
+  const secondTier = secondChain ? gasTierFor(secondChain) : null;
+  const secondTooExpensive = Boolean(secondTier && secondTier.rank >= 2 && target < 1000);
   const multiChainNote =
-    chains.length >= 3 && secondChain
-      ? ` From month 2, route ~30% of top-ups via ${secondChain} while keeping the core balance on ${chain}.`
-      : chains.length === 2 && secondChain
-        ? ` Monthly, run one small core action on ${secondChain} so both chains carry history.`
-        : ` Single-chain exposure on ${chain}: keep the ${money(tier.reserve)} reserve intact so congestion never delays an exit.`;
-  const step5 = `Run a 15-min monthly review tracking TVL vs. ${usdShort(safeTvl)}, position health, and launch signals (${watch}). ${scaleRule}${multiChainNote}`;
+    chains.length >= 2 && secondChain && secondTooExpensive
+      ? ` Keep recurring activity on ${chain}: ${secondChain} carries higher L1 fees (${secondTier!.label}) that would eat into the 3% cost cap at ${money(target)} unless you scale past $1,000.`
+      : chains.length >= 3 && secondChain
+        ? ` From month 2, route ~30% of top-ups via ${secondChain} while keeping the core balance on ${chain}.`
+        : chains.length === 2 && secondChain
+          ? ` Monthly, run one small core action on ${secondChain} so both chains carry history.`
+          : ` Single-chain exposure on ${chain}: keep the ${money(tier.reserve)} reserve intact so congestion never delays an exit.`;
+  const step5 = `Review monthly (15 min, including Step 8 log updates): TVL vs. ${safeTvl > 0 ? usdShort(safeTvl) : 'entry-day TVL'}, position health, and launch signals (${watch}). ${scaleRule}${multiChainNote}`;
 
   // Step 6: category-realistic public/ecosystem footprint (no fabricated governance forums on custodial products).
   const tierContext =
@@ -668,31 +687,39 @@ export function farmPlan(
       : `Early-tier TVL (rank #${ctx.rank}) rewards a modest, consistent footprint built before wider attention.`;
   let footprint: string;
   if (playbook.channelStyle === 'custodial') {
-    footprint = `Follow ${p.name}'s official status page, issuer notices and product changelog (~15 min initial setup, 5 min/month), enrolling in any verified loyalty or early-user waitlist only via the official domain.`;
+    footprint = `Follow ${p.name}'s official status page, issuer notices and product changelog (optional ~15 min once, 5 min/month), enrolling in any verified loyalty or early-user waitlist only via the official domain.`;
   } else if (ageB === 'new') {
-    footprint = `While ${p.name} is young (${ctx.age}d), check if it runs an official community channel, forum or testnet (~20 min once, 10 min/month) and log participation where tokenless users have a verifiable role.`;
+    footprint = `Check if ${p.name} (${ctx.age}d old) runs an official community channel, forum or testnet (optional ~15 min once, 5-10 min/month) and log participation where tokenless users have a verifiable role.`;
   } else if (ageB === 'seasoned') {
-    footprint = `After ${ctx.age}d without a token, check whether ${p.name} hosts an official governance forum, Snapshot space or community calls (~20 min once, 10 min/month) and participate where tokenless users are eligible.`;
+    footprint = `Check whether ${p.name} (${ctx.age}d without a token) hosts an official governance forum, Snapshot space or community calls (optional ~15 min once, 5-10 min/month) and participate where tokenless users are eligible.`;
   } else {
-    footprint = `Check whether ${p.name} maintains an official forum, Discord or verified quest portal (~20 min once, 10 min/month); pair on-chain capital with dated community participation where available.`;
+    footprint = `Check whether ${p.name} maintains an official forum, Discord or verified quest portal (optional ~15 min once, 5-10 min/month); pair on-chain capital with dated community participation where available.`;
   }
   const step6 = `${footprint} ${tierContext}`;
 
-  // Step 7: category risk + unified numeric exit triggers + strike-1 drawdown awareness.
-  const exitFloor = usdShort(safeTvl * 0.75);
+  // Step 7: unified numeric exit discipline (-20% halve, -35% exit on 7d avg TVL, two -15% strikes, 3% cost cap) + category risk.
+  const tvlExitClause =
+    safeTvl > 0
+      ? `halve below ${usdShort(safeTvl * 0.8)} (-20% from ${usdShort(safeTvl)}) and exit in full below ${usdShort(safeTvl * 0.65)} (-35%)`
+      : 'halve on a -20% drop from entry-day 7-day average TVL and exit in full at -35%';
   const strikeOneNote =
     p.change_7d !== null && Number.isFinite(p.change_7d) && p.change_7d <= -15
       ? ` Note: this snapshot's ${p.change_7d.toFixed(1)}% 7d drop already counts as strike 1.`
       : '';
-  const step7 = `${playbook.risk} Numeric exit triggers: review for full exit if TVL drops below ${exitFloor} (-25% from ${usdShort(safeTvl)}), if two separate -15% 7d drops print within 30 days, or if cumulative gas plus slippage exceeds 3% of the ${money(target)} target (hard cap ${money(size.high)}).${strikeOneNote}`;
+  const gasCapNote = entryExceedsCapLow
+    ? ` On ${chain}, the 3% ceiling (${gasMoney(costCapUsd)}) is below standard entry gas (${gasMoney(firstEntryGasLow)}-${gasMoney(firstEntryGasHigh)}): enter only if off-peak fees clear it, or pass.`
+    : entryExceedsCapHigh
+      ? ` On ${chain}, staying under ${gasMoney(costCapUsd)} needs low-end off-peak gas (${gasMoney(firstEntryGasLow)}), not peak ${gasMoney(firstEntryGasHigh)}.`
+      : '';
+  const step7 = `Enforce exit discipline on 7-day average TVL: ${tvlExitClause}. Exit fully after two -15% 7d drops in 30 days, or if gas+slippage exceeds 3% of the ${money(target)} target (${gasMoney(costCapUsd)}; hard cap ${money(size.high)}).${gasCapNote}${strikeOneNote} Risk: ${playbook.risk}`;
 
-  // Step 8: launch file & claim discipline.
+  // Step 8: launch file & claim discipline (setup/monthly logging included in Steps 1 & 5 budgets).
   const claimNote = ctx.hosted
     ? 'Log the parent protocol\'s official channels in the same file; any distribution may route through the parent claim contract.'
     : ctx.tier === 'watchlist'
       ? 'Claim only via official domain links and verify the claim contract address against two independent sources before signing.'
       : 'Claim only via official domain links; smaller pre-token protocols are prime targets for drainer clone pages.';
-  const step8 = `Keep a one-page launch file for ${p.name} (10 min setup, 5 min/month): wallet address, tranche dates/amounts, and verified URLs. Snapshots typically precede token announcements, so do not rotate wallets late and keep ${money(tier.reserve)} of gas ready on ${chain} for claims. ${claimNote}`;
+  const step8 = `Keep a one-page launch file for ${p.name} (maintained inside your Step 1 setup and Step 5 monthly review): wallet address, tranche dates/amounts, and verified URLs. Snapshots typically precede token announcements, so do not rotate wallets late and keep ${money(tier.reserve)} of gas ready on ${chain} for claims. ${claimNote}`;
 
   return {
     steps: [step1, step2, step3, step4, step5, step6, step7, step8],
