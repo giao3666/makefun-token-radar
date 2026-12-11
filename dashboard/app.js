@@ -79,6 +79,7 @@
     ];
     document.getElementById('size-slope-note').textContent = DATA.size_slope + '× per log of TVL';
     document.getElementById('size-ref-note').textContent = fmtUsd(DATA.size_ref_usd);
+    document.getElementById('global-iqr-note').textContent = DATA.global_q25_ratio + '×–' + DATA.global_q75_ratio + '× at reference size';
     document.getElementById('stats').innerHTML = stats.map(function (s) {
       return '<div class="stat"><div class="n ' + s[2] + '">' + s[0] + '</div><div class="l">' + s[1] + '</div></div>';
     }).join('');
@@ -93,9 +94,10 @@
         ? 'no comp at or above $25M TVL · global median applied'
         : 'median ' + c.median_ratio + '× at reference size over ' + c.traded + ' comp' + (c.traded === 1 ? '' : 's') +
           (c.traded < 3 ? ' · thin, shrunk hard toward the global median' : '');
+      var iqr = 'IQR ' + c.interval_low_multiple + '×–' + c.interval_high_multiple + '× · ' + c.evidence + ' evidence';
       return '<div class="comp' + (c.traded < 3 ? ' thin' : '') + '"><div class="c-name">' + esc(c.category) + '</div>' +
         '<div class="c-mult">' + c.multiple + '×</div>' +
-        '<div class="c-meta">' + meta + '</div></div>';
+        '<div class="c-meta">' + meta + '<br>' + iqr + '</div></div>';
     }).join('');
   }
 
@@ -138,7 +140,7 @@
   // protocol lands further below its diagonal than a smaller one.
   function renderScatter() {
     var W = 920, H = 330, padL = 58, padR = 14, padT = 12, padB = 34;
-    var xMin = 6.5, xMax = 9.6, yMin = 6.0, yMax = 8.4; // log10 dollars
+    var xMin = 6.5, xMax = 9.6, yMin = 6.0, yMax = 8.8; // log10 dollars (headroom for interval whiskers)
     function X(v) { return padL + (Math.log10(v) - xMin) / (xMax - xMin) * (W - padL - padR); }
     function Y(v) { return H - padB - (Math.log10(v) - yMin) / (yMax - yMin) * (H - padT - padB); }
     var svg = '<svg class="scatter" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Scatter plot of TVL against implied value">';
@@ -158,10 +160,15 @@
         '<text x="' + (padL - 6) + '" y="' + (Y(v) + 3) + '" class="axis-label" text-anchor="end">' + fmtUsd(v) + '</text>';
     });
     svg += '<text x="' + (W / 2) + '" y="' + (H - 1) + '" class="axis-label" text-anchor="middle">TVL (log scale)</text>';
+    // Interval whiskers for the top 12 rows: the interquartile range
+    // around each point, on the same log scale.
+    rows.slice(0, 12).forEach(function (r) {
+      svg += '<line x1="' + X(r.tvl_usd).toFixed(1) + '" y1="' + Y(r.value_low_usd).toFixed(1) + '" x2="' + X(r.tvl_usd).toFixed(1) + '" y2="' + Y(r.value_high_usd).toFixed(1) + '" class="whisker"/>';
+    });
     rows.forEach(function (r) {
       var cls = r.tier === 'watchlist' ? 'pt watchlist' : 'pt early';
       svg += '<circle cx="' + X(r.tvl_usd).toFixed(1) + '" cy="' + Y(r.implied_value_usd).toFixed(1) + '" r="' + (r.hosted ? 4.4 : 3.2) + '" class="' + cls + (r.hosted ? ' hosted' : '') + '">' +
-        '<title>#' + r.rank + ' ' + esc(r.name) + ' — ' + fmtUsd(r.implied_value_usd) + ' on ' + fmtUsd(r.tvl_usd) + ' TVL</title></circle>';
+        '<title>#' + r.rank + ' ' + esc(r.name) + ' — ' + fmtUsd(r.implied_value_usd) + ' (IQR ' + fmtUsd(r.value_low_usd) + '–' + fmtUsd(r.value_high_usd) + ') on ' + fmtUsd(r.tvl_usd) + ' TVL</title></circle>';
     });
     svg += '</svg>';
     document.getElementById('scatter').innerHTML = svg;
@@ -190,6 +197,9 @@
     });
     var by = {
       rank: function (a, b) { return a.rank - b.rank; },
+      high: function (a, b) { return b.value_high_usd - a.value_high_usd; },
+      low: function (a, b) { return b.value_low_usd - a.value_low_usd; },
+      evidence: function (a, b) { return b.comp_traded - a.comp_traded || a.rank - b.rank; },
       tvl: function (a, b) { return b.tvl_usd - a.tvl_usd; },
       growth: function (a, b) { return (b.change_7d === null ? -1e9 : b.change_7d) - (a.change_7d === null ? -1e9 : a.change_7d); },
       age: function (a, b) { return (b.age_days === null ? -1 : b.age_days) - (a.age_days === null ? -1 : a.age_days); },
@@ -202,6 +212,11 @@
     var max = rows[0].implied_value_usd;
     var pct = Math.max(2, Math.round((Math.log10(row.implied_value_usd) / Math.log10(max)) * 100));
     return '<div class="vbar" style="width:' + pct + '%"></div>';
+  }
+
+  function evidenceBadge(row) {
+    var label = row.evidence + (row.comp_traded > 0 ? ' · ' + row.comp_traded + ' comp' + (row.comp_traded === 1 ? '' : 's') : '');
+    return '<span class="badge ev-' + row.evidence + '" title="Evidence behind the multiple: ' + row.comp_traded + ' traded comps at or above $25M TVL">' + label + '</span>';
   }
 
   function signalChips(row) {
@@ -220,11 +235,12 @@
       return '<tr data-slug="' + esc(r.slug) + '"' + (state.detail === r.slug ? ' class="selected"' : '') + '>' +
         '<td class="num rank">' + r.rank + '</td>' +
         '<td><span class="pname">' + esc(r.name) + '</span><span class="tier ' + r.tier + '">' + r.tier + '</span><br><span class="pslug">' + esc(r.slug) + '</span></td>' +
-        '<td class="num">' + fmtUsd(r.implied_value_usd) + valueBar(r) + '</td>' +
+        '<td class="num">' + fmtUsd(r.implied_value_usd) + valueBar(r) + '<span class="range">' + fmtUsd(r.value_low_usd) + '–' + fmtUsd(r.value_high_usd) + '</span></td>' +
         '<td class="num">' + fmtUsd(r.tvl_usd) + '</td>' +
         '<td class="num ' + pctClass(r.change_7d) + '">' + fmtPct(r.change_7d) + '</td>' +
         '<td class="num">' + fmtAge(r.age_days) + '</td>' +
         '<td>' + esc(r.category) + '</td>' +
+        '<td>' + evidenceBadge(r) + '</td>' +
         '<td class="num">' + r.chains.length + '</td>' +
         '<td>' + signalChips(r) + '</td></tr>';
     }).join('');
@@ -234,6 +250,34 @@
 
   function fact(label, value) {
     return '<div class="fact"><div class="l">' + label + '</div><div class="v">' + value + '</div></div>';
+  }
+
+  function gasFmt(n) { return n < 1 ? '$' + n.toFixed(2) : '$' + (Math.round(n * 10) / 10); }
+
+  // Interquartile range bar on a log scale: where comparable traded
+  // launches landed, with the point estimate marked inside it.
+  function intervalBlock(r) {
+    var lo = Math.log(r.value_low_usd), hi = Math.log(r.value_high_usd), pt = Math.log(r.implied_value_usd);
+    var pct = hi > lo ? Math.round((pt - lo) / (hi - lo) * 100) : 50;
+    var width = (r.value_high_usd / r.value_low_usd).toFixed(1);
+    return '<div class="interval"><div class="i-head"><span>Interquartile comp range</span><span>' + evidenceBadge(r) + '</span></div>' +
+      '<div class="i-bar"><div class="i-fill"></div><div class="i-point" style="left:' + pct + '%"></div></div>' +
+      '<div class="i-ends"><span>' + fmtUsd(r.value_low_usd) + '</span><span class="i-mid">point ' + fmtUsd(r.implied_value_usd) + ' · band spans ' + width + '×</span><span>' + fmtUsd(r.value_high_usd) + '</span></div>' +
+      '<p class="i-note">Multiples ' + r.multiple_low + '×–' + r.multiple_high + '× at this TVL (category quartiles shrunk toward the global ' + DATA.global_q25_ratio + '×–' + DATA.global_q75_ratio + '×). At a 15–25% initial float this circulating range implies an FDV of ' + fmtUsd(r.fdv_low_usd) + '–' + fmtUsd(r.fdv_high_usd) + '.</p></div>';
+  }
+
+  function farmSummary(r) {
+    var firstMonthMinutes = r.farm_setup_minutes + r.farm_weekly_minutes * 4 + 15;
+    return '<div class="farm-sum">' +
+      fact('Position range', fmtUsd(r.farm_position_low_usd) + '–' + fmtUsd(r.farm_position_high_usd)) +
+      fact('Primary chain', esc(r.farm_primary_chain)) +
+      fact('Setup (week 0)', r.farm_setup_minutes + ' min') +
+      fact('Weekly time', r.farm_weekly_minutes + ' min') +
+      fact('Transactions', '~' + r.farm_tx_per_month + ' / month') +
+      fact('Gas / month', gasFmt(r.farm_monthly_gas_low_usd) + '–' + gasFmt(r.farm_monthly_gas_high_usd)) +
+      '</div><p class="farm-note">First month all-in: about ' + firstMonthMinutes + ' minutes (setup, four weekly checks, one monthly review) plus ' +
+      gasFmt(r.farm_monthly_gas_low_usd) + '–' + gasFmt(r.farm_monthly_gas_high_usd) + ' of gas on ' + esc(r.farm_primary_chain) +
+      ' at ' + gasFmt(r.farm_gas_per_tx_low_usd) + '–' + gasFmt(r.farm_gas_per_tx_high_usd) + ' per transaction. Position capital is separate and stays yours to withdraw.</p>';
   }
 
   function openDetail(slug) {
@@ -251,6 +295,8 @@
         (r.siblings > 0 ? ' · one of ' + (r.siblings + 1) + ' ' + esc(r.brand) + ' entries on this board (combined TVL ' + fmtUsd(r.brand_tvl_usd) + ')' : '') + '</div>' +
       '<div class="d-value">' + fmtFull(r.implied_value_usd) + '</div>' +
       '<div class="d-value-label">Implied launch value — expected circulating market cap at launch' + (r.hosted ? ', probability-weighted at ' + r.standalone_factor + '×' : '') + ' (model claim)</div>' +
+      intervalBlock(r) +
+      '<div class="why"><h3>Why this rank</h3><p>' + esc(r.why_rank) + '</p></div>' +
       '<div class="eq">' +
         '<div class="row"><span>TVL</span><span>' + fmtFull(r.tvl_usd) + '</span></div>' +
         '<div class="row"><span>× category multiple (' + compLine + ')</span><span>' + r.category_multiple + '×</span></div>' +
@@ -270,7 +316,7 @@
         fact('Chains', esc(r.chains.slice(0, 6).join(', ') + (r.chains.length > 6 ? ' +' + (r.chains.length - 6) + ' more' : ''))) +
         fact('Signals', r.signals.length ? esc(r.signals.join(', ')) : 'none') +
       '</div>' +
-      '<h3>Farm plan</h3><ol class="steps">' +
+      '<h3>Farm plan — cost &amp; time</h3>' + farmSummary(r) + '<ol class="steps">' +
         r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') +
       '</ol>' +
       (r.risks.length

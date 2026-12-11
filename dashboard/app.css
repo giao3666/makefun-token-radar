@@ -111,5 +111,24 @@ table.board{width:100%;border-collapse:collapse;font-size:14px;min-width:880px}
 .scatter .pt{fill:var(--teal);opacity:.75}
 .scatter .pt.watchlist{fill:var(--amber);opacity:.9}
 .scatter .pt.hosted{fill:none;stroke:var(--violet);stroke-width:1.8;opacity:1}
+.scatter .whisker{stroke:#5f7fb3;stroke-width:2;opacity:.45}
+.range{display:block;color:var(--faint);font-size:11.5px;margin-top:2px}
+.badge{display:inline-block;font-size:11px;font-weight:600;border-radius:20px;padding:1px 8px;white-space:nowrap;border:1px solid var(--line)}
+.badge.ev-strong{color:var(--teal);border-color:var(--teal-dim);background:#0d2b28}
+.badge.ev-moderate{color:var(--sky);border-color:#27497e;background:#12294d}
+.badge.ev-thin{color:var(--amber);border-color:#7a5a1d;background:#2a1f08}
+.badge.ev-global{color:var(--muted);border-style:dashed}
+.interval{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:10px 13px;margin:10px 0}
+.i-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.07em}
+.i-bar{position:relative;height:12px;background:var(--ink);border:1px solid var(--line);border-radius:6px;margin:8px 0 5px}
+.i-fill{position:absolute;inset:0;border-radius:6px;background:linear-gradient(90deg,#27497e,var(--teal-dim),var(--amber));opacity:.75}
+.i-point{position:absolute;top:-3px;width:4px;height:16px;margin-left:-2px;background:#fff;border-radius:2px;box-shadow:0 0 0 1px rgba(0,0,0,.5)}
+.i-ends{display:flex;justify-content:space-between;font-size:12.5px;font-variant-numeric:tabular-nums}
+.i-mid{color:var(--muted)}
+.i-note{color:var(--muted);font-size:12.5px;margin-top:6px}
+.why{background:#10233f;border:1px solid #27497e;border-radius:var(--radius);padding:10px 13px;margin:10px 0}
+.why p{color:#d5def5;font-size:13.5px}
+.farm-sum{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin:9px 0 4px}
+.farm-note{color:var(--muted);font-size:12.5px;margin-bottom:8px}
 .foot{margin-top:20px;color:var(--faint);font-size:12.5px;max-width:900px}
 @media (max-width:760px){body{padding:16px 12px 30px}.snapshot-meta{text-align:left}}

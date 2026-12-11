@@ -18,7 +18,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSyn
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardIssue, buildBoard, parseSnapshot } from './lib/model.ts';
-import { farmSteps } from './lib/farm.ts';
+import { farmPlan } from './lib/farm.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -40,7 +40,7 @@ if (!existsSync(inputFile)) {
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const radar = buildBoard(snapshot, farmSteps);
+const radar = buildBoard(snapshot, farmPlan);
 const issue = boardIssue(radar.rows, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: board refused by local gate check: ${issue}\n`);

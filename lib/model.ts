@@ -12,8 +12,10 @@
 //
 // The target is the circulating market cap at launch, not fully diluted
 // value: the comps' market caps are circulating figures, so the multiples
-// predict a circulating cap. At a typical 15-25% initial float, the
-// corresponding FDV is roughly four to seven times the board's number.
+// predict a circulating cap. Using an external 15-25% initial-float
+// convention (not snapshot-calibrated, as DefiLlama snapshot rows carry
+// circulating mcap only), the corresponding FDV sensitivity envelope is
+// value_low / 0.25 to value_high / 0.15.
 //
 // The multiple is calibrated inside the snapshot itself, in a fixed,
 // deterministic order, each step fitted on the snapshot's traded protocols
@@ -94,6 +96,44 @@
 //   parent itself may be pre-token or use an unrelated slug).
 // Both pre-discount and expected values are reported so readers can
 // re-weight using their own prior.
+//
+// Uncertainty interval (display only; the board still sorts on the single
+// point estimate above). Comp ratios are dispersed over orders of
+// magnitude, so a point estimate alone overstates precision. Rather than
+// shrinking raw sample quartiles directly (which collapses spread on n = 1
+// and biases n = 2..3 downward), we centre the band on the category's
+// shrunk base multiple using log-space asymmetric half-widths:
+//   - Category half-widths blend with the global half-widths using
+//     degrees of freedom df = max(0, distinctTokens - 3) against
+//     PRIOR_WEIGHT = 10, so categories with fewer than 4 independent
+//     tokens inherit global dispersion rather than degenerate quartiles.
+//   - We then multiply both half-widths by the finite-sample predictive
+//     factor sqrt(1 + 1 / (distinctTokens + 1)), so thinner evidence
+//     monotonically widens the band (1.41x at 0 comps -> 1.22x at 1 ->
+//     1.08x at 5 -> 1.00x asymptotically) rather than spuriously narrowing.
+//   - Intervals remain comp-calibrated predictive interquartile bands
+//     (matching the ~1.14-1.18 LOO median absolute log error scale), NOT
+//     formal confidence intervals; they are conditional on launch for
+//     independent rows and expected-value-weighted (by standalone_factor)
+//     for hosted rows.
+//
+// FDV sensitivity envelope: fdv_low_usd = round(value_low_usd / 0.25) and
+// fdv_high_usd = round(value_high_usd / 0.15). This is a corner-case
+// scenario envelope combining the circulating-cap band with an external
+// 15-25% initial-float rule of thumb (not calibrated from the snapshot,
+// and not a probabilistic FDV quartile; real floats span ~5% to 100%).
+// For hosted rows, divide by standalone_factor to read conditional FDV.
+//
+// Evidence tiers (tamper-resistant and traceable):
+//   - Category evidence counts independent traded tokens (deduplicated by
+//     gecko_id / symbol so multi-version forks of one token cannot inflate
+//     comp counts): strong >= 5, moderate 3-4, thin 1-2, global 0.
+//     'Uncategorized' is capped at 'thin'.
+//   - Row evidence starts from category evidence and downgrades for
+//     row-level extrapolation or uncalibrated priors: hosted rows are
+//     capped at 'thin' (dominated by the 0.15x/0.30x prior), rows below
+//     the $25M comp floor downgrade by one tier (never below 'thin'), and
+//     rows missing both listing date and 7d momentum downgrade by one tier.
 
 export interface Protocol {
   slug: string;
@@ -116,14 +156,43 @@ export interface Snapshot {
   watchlist: string[];
 }
 
+export type EvidenceTier = 'strong' | 'moderate' | 'thin' | 'global';
+
 export interface CategoryComp {
   category: string;
-  /** Traded comps that priced this category (TVL at or above the comp floor). */
+  /** Traded comp rows that priced this category (TVL at or above the comp floor). */
   traded: number;
+  /** Distinct traded tokens among this category's comps (deduplicated by gecko_id / symbol). */
+  distinct_tokens: number;
   /** Median comp ratio standardised at the reference size; null when no comp priced the category. */
   median_ratio: number | null;
   /** Category base multiple at the reference size, after shrinkage and clamping. */
   multiple: number;
+  /** 25th percentile of the category's standardised comp ratios; null when fewer than 2 comps priced the category. */
+  q25_ratio: number | null;
+  /** 75th percentile of the category's standardised comp ratios; null when fewer than 2 comps priced the category. */
+  q75_ratio: number | null;
+  /** Predictive low multiple at the reference size (centred on multiple with shrunk log half-width and finite-sample inflation). */
+  interval_low_multiple: number;
+  /** Predictive high multiple at the reference size (centred on multiple with shrunk log half-width and finite-sample inflation). */
+  interval_high_multiple: number;
+  /** Category evidence tier based on distinct traded tokens: strong >=5, moderate 3-4, thin 1-2 (or Uncategorized), global 0. */
+  evidence: EvidenceTier;
+}
+
+/** A farm plan plus its cost/time summary, produced by lib/farm.ts. */
+export interface FarmPlan {
+  steps: string[];
+  position_low_usd: number;
+  position_high_usd: number;
+  setup_minutes: number;
+  weekly_minutes: number;
+  tx_per_month: number;
+  gas_per_tx_low_usd: number;
+  gas_per_tx_high_usd: number;
+  monthly_gas_low_usd: number;
+  monthly_gas_high_usd: number;
+  primary_chain: string;
 }
 
 export interface BoardRow {
@@ -155,6 +224,29 @@ export interface BoardRow {
   pre_discount_value_usd: number;
   comp_median_ratio: number | null;
   comp_traded: number;
+  /** Predictive interquartile circulating-cap band scaled to this row's TVL (expected-value-weighted for hosted rows). Display only; ranking uses implied_value_usd. */
+  value_low_usd: number;
+  value_high_usd: number;
+  /** Effective predictive interval multiples at this row's TVL (interval base x size factor, guaranteed to bracket multiple). */
+  multiple_low: number;
+  multiple_high: number;
+  /** FDV sensitivity envelope assuming a 15-25% initial float convention: value_low/0.25 to value_high/0.15 (expected-value-weighted for hosted rows; not snapshot-calibrated). */
+  fdv_low_usd: number;
+  fdv_high_usd: number;
+  /** Row-level evidence tier: category evidence adjusted for hosted prior, sub-$25M TVL extrapolation, and missing snapshot inputs. */
+  evidence: EvidenceTier;
+  /** One-sentence, data-derived decomposition of why the row ranks where it does. */
+  why_rank: string;
+  farm_position_low_usd: number;
+  farm_position_high_usd: number;
+  farm_setup_minutes: number;
+  farm_weekly_minutes: number;
+  farm_tx_per_month: number;
+  farm_gas_per_tx_low_usd: number;
+  farm_gas_per_tx_high_usd: number;
+  farm_monthly_gas_low_usd: number;
+  farm_monthly_gas_high_usd: number;
+  farm_primary_chain: string;
   /** Other board rows sharing this protocol's brand (slug prefix); 0 when it stands alone. */
   siblings: number;
   brand: string;
@@ -173,6 +265,9 @@ export interface RadarData {
   hosted_size: number;
   /** Global median standardised comp ratio at the reference size. */
   global_median_ratio: number;
+  /** Global quartiles of standardised comp ratios: the dispersion benchmark categories shrink toward. */
+  global_q25_ratio: number;
+  global_q75_ratio: number;
   /** Fitted slope of log(mcap/TVL) on log(TVL) across comps; negative on this snapshot. */
   size_slope: number;
   /** Reference size the multiples are stated at: the comps' geometric-mean TVL. */
@@ -236,8 +331,61 @@ function median(values: number[]): number | null {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
+/** Linear-interpolation quantile (the common type-7 definition); null on empty input. */
+function quantile(values: number[], q: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0]!;
+  const pos = q * (sorted.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo]!;
+  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
+}
+
+const EVIDENCE_ORDER: readonly EvidenceTier[] = ['global', 'thin', 'moderate', 'strong'];
+
+export interface EvidenceOptions {
+  /** Independent traded tokens in the category (prevents multi-version same-token inflation). */
+  distinctTokens?: number;
+  /** True when the protocol has no DefiLlama category (catch-all bucket capped at 'thin'). */
+  uncategorized?: boolean;
+  /** True when row TVL sits below COMP_TVL_FLOOR_USD (extrapolated outside comp domain). */
+  belowCompFloor?: boolean;
+  /** True when row is probability-weighted by an uncalibrated hosted standalone prior. */
+  hosted?: boolean;
+  /** Count of missing row-level inputs (listed_at, change_7d). */
+  missingInputs?: number;
+}
+
+/**
+ * Deterministic, tamper-resistant evidence tier.
+ * Backward compatible: calling `evidenceTier(traded)` evaluates pure comp-count
+ * thresholds (>=5 strong, 3-4 moderate, 1-2 thin, 0 global). Passing `opts`
+ * enforces distinct-token deduplication and row-level extrapolation/prior caps.
+ */
+export function evidenceTier(traded: number, opts?: EvidenceOptions): EvidenceTier {
+  const safeTraded = Number.isFinite(traded) && traded > 0 ? Math.floor(traded) : 0;
+  const effectiveComps =
+    opts?.distinctTokens !== undefined && Number.isFinite(opts.distinctTokens)
+      ? Math.min(safeTraded, Math.max(0, Math.floor(opts.distinctTokens)))
+      : safeTraded;
+  let level = effectiveComps >= 5 ? 3 : effectiveComps >= 3 ? 2 : effectiveComps >= 1 ? 1 : 0;
+  if (opts?.uncategorized && level > 1) level = 1;
+  if (level > 0) {
+    if (opts?.hosted) level = Math.min(level, 1);
+    if (opts?.belowCompFloor && level > 1) level -= 1;
+    if ((opts?.missingInputs ?? 0) >= 2 && level > 1) level -= 1;
+  }
+  return EVIDENCE_ORDER[level]!;
+}
+
 function clamp(x: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, x));
+}
+
+function finitePositive(x: number): number {
+  return Number.isFinite(x) && x > 0 ? x : 0;
 }
 
 function compareStrings(a: string, b: string): number {
@@ -277,14 +425,30 @@ const HUBER_TOL = 1e-8;
 export const HOSTED_STANDALONE_P = 0.3;
 /** Lower standalone-launch prior for hosted rows whose brand matches a traded protocol in the snapshot. */
 export const HOSTED_TRADED_PARENT_P = 0.15;
+/** External market convention for initial circulating float used in the FDV sensitivity envelope (not snapshot-calibrated). */
+export const INITIAL_FLOAT_LOW = 0.15;
+export const INITIAL_FLOAT_HIGH = 0.25;
 
 export interface Calibration {
   globalMedian: number;
+  globalQ25: number;
+  globalQ75: number;
   sizeSlope: number;
   sizeRefUsd: number;
   compsUsed: number;
   compsTotal: number;
   comps: Map<string, CategoryComp>;
+}
+
+/** Stable token identity key for deduplicating multi-version traded comps of the same token. */
+function compTokenKey(p: Protocol): string {
+  if (p.gecko_id !== null && p.gecko_id.trim().length > 0) {
+    return `gecko:${p.gecko_id.trim().toLowerCase()}`;
+  }
+  if (p.symbol !== null && p.symbol.trim().length > 0) {
+    return `sym:${p.symbol.trim().toLowerCase()}`;
+  }
+  return `slug:${p.slug}`;
 }
 
 /**
@@ -421,6 +585,7 @@ export function calibrateComps(snapshot: Snapshot): Calibration {
       category: p.category ?? 'Uncategorized',
       tvl: p.tvl_usd,
       ratio: p.mcap_usd! / p.tvl_usd,
+      tokenKey: compTokenKey(p),
     }));
 
   // Step 1: reference size (geometric-mean TVL of comps) and robust size slope.
@@ -437,22 +602,36 @@ export function calibrateComps(snapshot: Snapshot): Calibration {
     return {
       category: c.category,
       ratio: clamp(standardised, RATIO_FLOOR, RATIO_CAP),
+      tokenKey: c.tokenKey,
     };
   });
 
   // Step 3: category median standardised ratio shrunk toward the global
   // median in log space with PRIOR_WEIGHT = 10.
-  const globalMedian = median(restated.map((c) => c.ratio)) ?? 0.2;
+  const allRatios = restated.map((c) => c.ratio);
+  const globalMedian = median(allRatios) ?? 0.2;
+  const globalQ25 = quantile(allRatios, 0.25) ?? globalMedian;
+  const globalQ75 = quantile(allRatios, 0.75) ?? globalMedian;
+  // Asymmetric log half-widths of the global comp IQR around the global median.
+  const globalHalfLow = Math.max(0, Math.log(globalMedian) - Math.log(globalQ25));
+  const globalHalfHigh = Math.max(0, Math.log(globalQ75) - Math.log(globalMedian));
+
   const ratiosByCategory = new Map<string, number[]>();
+  const tokensByCategory = new Map<string, Set<string>>();
   for (const c of restated) {
     const list = ratiosByCategory.get(c.category) ?? [];
     list.push(c.ratio);
     ratiosByCategory.set(c.category, list);
+    const tokenSet = tokensByCategory.get(c.category) ?? new Set<string>();
+    tokenSet.add(c.tokenKey);
+    tokensByCategory.set(c.category, tokenSet);
   }
+
   const byCategory = new Map<string, CategoryComp>();
   const categories = new Set(snapshot.protocols.map((p) => p.category ?? 'Uncategorized'));
   for (const category of categories) {
     const ratios = ratiosByCategory.get(category) ?? [];
+    const distinctTokens = tokensByCategory.get(category)?.size ?? 0;
     const catMedian = median(ratios);
     const shrunk =
       catMedian === null
@@ -462,15 +641,50 @@ export function calibrateComps(snapshot: Snapshot): Calibration {
               (ratios.length + PRIOR_WEIGHT),
           );
     const multiple = clamp(shrunk, MULTIPLE_FLOOR, MULTIPLE_CAP);
+
+    // Raw category quartiles require at least 2 comps to define spread; a
+    // single observation has zero dispersion and is reported as null.
+    const catQ25 = ratios.length >= 2 ? quantile(ratios, 0.25) : null;
+    const catQ75 = ratios.length >= 2 ? quantile(ratios, 0.75) : null;
+
+    // Predictive log half-widths centred on `multiple`:
+    // - Only blend category sample IQR once at least 4 independent tokens
+    //   exist (df = max(0, distinctTokens - 3)), preventing small-sample
+    //   quartile collapse (n = 1..3) from producing artificially narrow bands.
+    // - Multiply by finite-sample predictive factor sqrt(1 + 1 / (k + 1)) so
+    //   thinner evidence strictly widens the interval and stronger evidence
+    //   narrows monotonically toward irreducible comp dispersion.
+    const df = Math.max(0, distinctTokens - 3);
+    const catHalfLow =
+      catQ25 !== null && catMedian !== null ? Math.max(0, Math.log(catMedian) - Math.log(catQ25)) : globalHalfLow;
+    const catHalfHigh =
+      catQ75 !== null && catMedian !== null ? Math.max(0, Math.log(catQ75) - Math.log(catMedian)) : globalHalfHigh;
+    const pooledHalfLow = (df * catHalfLow + PRIOR_WEIGHT * globalHalfLow) / (df + PRIOR_WEIGHT);
+    const pooledHalfHigh = (df * catHalfHigh + PRIOR_WEIGHT * globalHalfHigh) / (df + PRIOR_WEIGHT);
+    const finiteSampleScale = Math.sqrt(1 + 1 / (distinctTokens + 1));
+    const intervalLow = clamp(multiple * Math.exp(-pooledHalfLow * finiteSampleScale), RATIO_FLOOR, RATIO_CAP);
+    const intervalHigh = clamp(multiple * Math.exp(pooledHalfHigh * finiteSampleScale), RATIO_FLOOR, RATIO_CAP);
+
     byCategory.set(category, {
       category,
       traded: ratios.length,
+      distinct_tokens: distinctTokens,
       median_ratio: catMedian === null ? null : round4(catMedian),
       multiple: round4(multiple),
+      q25_ratio: catQ25 === null ? null : round4(catQ25),
+      q75_ratio: catQ75 === null ? null : round4(catQ75),
+      interval_low_multiple: round4(Math.min(intervalLow, multiple)),
+      interval_high_multiple: round4(Math.max(intervalHigh, multiple)),
+      evidence: evidenceTier(ratios.length, {
+        distinctTokens,
+        uncategorized: category === 'Uncategorized',
+      }),
     });
   }
   return {
     globalMedian: round4(globalMedian),
+    globalQ25: round4(globalQ25),
+    globalQ75: round4(globalQ75),
     sizeSlope: round4(sizeSlope),
     sizeRefUsd: Math.round(Math.exp(logRef)),
     compsUsed: comps.length,
@@ -555,14 +769,7 @@ function round4(x: number): number {
   return Math.round(x * 10_000) / 10_000;
 }
 
-export function impliedValue(
-  p: Protocol,
-  comp: CategoryComp,
-  calibration: Calibration,
-  asOf: string,
-  hosted: boolean,
-  tradedParent = false,
-): {
+export interface ImpliedValueResult {
   value: number;
   preDiscountValue: number;
   multiple: number;
@@ -572,9 +779,24 @@ export function impliedValue(
   breadth: number;
   standalone: number;
   age: number | null;
-} {
+  multipleLow: number;
+  multipleHigh: number;
+  valueLow: number;
+  valueHigh: number;
+  fdvLow: number;
+  fdvHigh: number;
+}
+
+export function impliedValue(
+  p: Protocol,
+  comp: CategoryComp,
+  calibration: Calibration,
+  asOf: string,
+  hosted: boolean,
+  tradedParent = false,
+): ImpliedValueResult {
   const age = ageDays(p.listed_at, asOf);
-  const safeTvl = Number.isFinite(p.tvl_usd) && p.tvl_usd > 0 ? p.tvl_usd : 0;
+  const safeTvl = finitePositive(p.tvl_usd);
   const size = sizeFactor(safeTvl, calibration);
   const multiple = effectiveMultiple(comp, safeTvl, calibration);
   const momentum = momentumFactor(p.change_7d);
@@ -589,7 +811,95 @@ export function impliedValue(
   const rawPreDiscount = safeTvl * multiple * momentum * maturity * breadth;
   const preDiscountValue = Math.max(1, Math.round(rawPreDiscount));
   const value = Math.max(1, Math.round(rawPreDiscount * standalone));
-  return { value, preDiscountValue, multiple, size, momentum, maturity, breadth, standalone, age };
+  // Predictive interquartile interval: category's finite-sample-inflated
+  // interval multiples scaled by the same size factor and auxiliary
+  // multipliers as the point estimate, clamped to [0.01, 5] and guaranteed
+  // to bracket the point multiple.
+  const multipleLow = round4(Math.min(clamp(comp.interval_low_multiple * size, RATIO_FLOOR, RATIO_CAP), multiple));
+  const multipleHigh = round4(Math.max(clamp(comp.interval_high_multiple * size, RATIO_FLOOR, RATIO_CAP), multiple));
+  const aux = momentum * maturity * breadth * standalone;
+  const valueLow = Math.max(1, Math.min(value, Math.round(safeTvl * multipleLow * aux)));
+  const valueHigh = Math.max(value, Math.round(safeTvl * multipleHigh * aux));
+  return {
+    value,
+    preDiscountValue,
+    multiple,
+    size,
+    momentum,
+    maturity,
+    breadth,
+    standalone,
+    age,
+    multipleLow,
+    multipleHigh,
+    valueLow,
+    valueHigh,
+    // Sensitivity envelope under an external 15-25% initial float convention:
+    // low circulating cap at 25% float to high circulating cap at 15% float.
+    // Note: expected-value-weighted by `standalone` for hosted rows.
+    fdvLow: Math.max(1, Math.round(valueLow / INITIAL_FLOAT_HIGH)),
+    fdvHigh: Math.max(1, Math.round(valueHigh / INITIAL_FLOAT_LOW)),
+  };
+}
+
+function fmtUsdShort(n: number): string {
+  const safe = finitePositive(n);
+  if (safe >= 1e9) return `$${(safe / 1e9).toFixed(2)}B`;
+  if (safe >= 1e6) return `$${(safe / 1e6).toFixed(1)}M`;
+  if (safe >= 1e3) return `$${(safe / 1e3).toFixed(1)}K`;
+  return `$${Math.round(safe)}`;
+}
+
+export interface WhyRankOptions {
+  tradedParent?: boolean;
+  rowEvidence?: EvidenceTier;
+  downgradeReasons?: string[];
+}
+
+/**
+ * One sentence decomposing a row's rank from its own snapshot figures:
+ * the TVL base, where the multiple came from (independent comp count and
+ * evidence), the size adjustment (including floor/cap clamping if active),
+ * the auxiliary tilts, and any hosted weighting.
+ */
+export function whyRank(
+  p: Protocol,
+  comp: CategoryComp,
+  s: { multiple: number; size: number; momentum: number; maturity: number; breadth: number; standalone: number },
+  rank: number,
+  hosted: boolean,
+  opts?: WhyRankOptions,
+): string {
+  const rowEvidence = opts?.rowEvidence ?? comp.evidence;
+  const reasons = opts?.downgradeReasons ?? [];
+  const evidenceNote =
+    rowEvidence === comp.evidence
+      ? `${rowEvidence} evidence`
+      : `${comp.evidence} category comps, ${rowEvidence} row evidence due to ${reasons.join(' and ')}`;
+  const tokenNote =
+    comp.distinct_tokens !== comp.traded ? `, ${comp.distinct_tokens} distinct token${comp.distinct_tokens === 1 ? '' : 's'}` : '';
+  const compPart =
+    comp.traded === 0
+      ? `no ${p.category ?? 'Uncategorized'} comp clears $25M TVL, so the global median multiple ${comp.multiple}x prices it (${evidenceNote})`
+      : `a ${comp.multiple}x category base from ${comp.traded} traded comp${comp.traded === 1 ? '' : 's'}${tokenNote} (${evidenceNote})`;
+  const rawProduct = comp.multiple * s.size;
+  const clampNote =
+    rawProduct < MULTIPLE_FLOOR - 1e-6 && s.multiple === MULTIPLE_FLOOR
+      ? ` (floored at ${MULTIPLE_FLOOR}x)`
+      : rawProduct > MULTIPLE_CAP + 1e-6 && s.multiple === MULTIPLE_CAP
+        ? ` (capped at ${MULTIPLE_CAP}x)`
+        : '';
+  const sizePart =
+    s.size >= 0.95 && s.size <= 1.05
+      ? `a near-neutral size factor${clampNote}`
+      : `a ${s.size}x size factor ${s.size < 1 ? 'discounting its scale' : 'lifting its small TVL'}${clampNote}`;
+  const tilt = `momentum ${s.momentum}x, maturity ${s.maturity}x and breadth ${s.breadth}x`;
+  const hostedPart = hosted
+    ? opts?.tradedParent
+      ? `, then probability-weighted ${s.standalone}x because its TVL is hosted on a parent protocol matching a traded brand`
+      : `, then probability-weighted ${s.standalone}x because its TVL is hosted on a parent protocol`
+    : ', with no hosted discount';
+  return `Rank #${rank} rests on ${fmtUsdShort(p.tvl_usd)} of TVL at a ${s.multiple}x effective multiple — ${compPart}, ${sizePart} — tilted by ${tilt}${hostedPart}.`;
 }
 
 /**
@@ -600,7 +910,7 @@ export function impliedValue(
  * absence at this size identifies the class exactly.
  */
 export function isHosted(p: Protocol, snapshot: Snapshot, watchlist: Set<string>): boolean {
-  return p.tvl_usd >= snapshot.floor_usd && !watchlist.has(p.slug);
+  return Number.isFinite(p.tvl_usd) && p.tvl_usd >= snapshot.floor_usd && !watchlist.has(p.slug);
 }
 
 /**
@@ -732,13 +1042,17 @@ export function signalsFor(p: Protocol, age: number | null, tier: 'watchlist' | 
   const signals: string[] = [];
   if (tier === 'watchlist') signals.push('watchlist');
   if (hosted) signals.push('hosted');
-  if (p.change_7d !== null && p.change_7d >= 8) signals.push('surging');
-  else if (p.change_7d !== null && p.change_7d >= 2) signals.push('growing');
-  else if (p.change_7d !== null && p.change_7d <= -12) signals.push('cooling');
-  if (age !== null && age >= 730) signals.push('seasoned');
-  else if (age !== null && age < 120) signals.push('new');
+  if (p.change_7d !== null && Number.isFinite(p.change_7d)) {
+    if (p.change_7d >= 8) signals.push('surging');
+    else if (p.change_7d >= 2) signals.push('growing');
+    else if (p.change_7d <= -12) signals.push('cooling');
+  }
+  if (age !== null && Number.isFinite(age)) {
+    if (age >= 730) signals.push('seasoned');
+    else if (age < 120) signals.push('new');
+  }
   if (p.chains.length >= 8) signals.push('multi-chain');
-  if (p.tvl_usd >= 500_000_000) signals.push('heavyweight');
+  if (finitePositive(p.tvl_usd) >= 500_000_000) signals.push('heavyweight');
   return signals;
 }
 
@@ -753,23 +1067,25 @@ export function risksFor(
   const risks: string[] = [];
   if (hosted && tradedParent) {
     risks.push(
-      'Absent from the house watchlist because DefiLlama records a parent protocol, and a traded protocol in this snapshot shares its brand: value is likely to accrue to the existing token rather than a standalone launch. The board probability-weights this row at 0.15x; the value before weighting is in the breakdown above.',
+      'Absent from the house watchlist because DefiLlama records a parent protocol, and a traded protocol in this snapshot shares its brand: value is likely to accrue to the existing token rather than a standalone launch. The board probability-weights this row (and its intervals) at 0.15x; pre-discount value is reported separately.',
     );
   } else if (hosted) {
     risks.push(
-      'Absent from the house watchlist because DefiLlama records a parent protocol for it: a launch may not be standalone or its value may accrue to the parent\'s token. No traded parent brand is confirmed by slug in this snapshot, so the board probability-weights this row at 0.30x; the value before weighting is in the breakdown above.',
+      'Absent from the house watchlist because DefiLlama records a parent protocol for it: a launch may not be standalone or its value may accrue to the parent\'s token. No traded parent brand is confirmed by slug in this snapshot, so the board probability-weights this row (and its intervals) at 0.30x; pre-discount value is reported separately.',
     );
   } else if (earlyTradedBrandMatch) {
     risks.push(
       'Shares a brand prefix with a traded protocol in this snapshot; because TVL is below the watchlist floor, parent-protocol status is unobserved here—verify whether value accrues to that existing token.',
     );
   }
-  if (p.change_7d !== null && p.change_7d <= -15) risks.push('TVL fell sharply this week; check why before sizing up.');
-  if (age !== null && age < 90) risks.push('Tracked for under 90 days; the record is short.');
-  if (age === null) risks.push('No listing date reported; maturity is assumed, not observed.');
-  if (p.change_7d === null) risks.push('No seven-day change reported; momentum is assumed flat.');
+  if (p.change_7d !== null && Number.isFinite(p.change_7d) && p.change_7d <= -15) {
+    risks.push('TVL fell sharply this week; check why before sizing up.');
+  }
+  if (age !== null && Number.isFinite(age) && age < 90) risks.push('Tracked for under 90 days; the record is short.');
+  if (age === null || !Number.isFinite(age)) risks.push('No listing date reported; maturity is assumed, not observed.');
+  if (p.change_7d === null || !Number.isFinite(p.change_7d)) risks.push('No seven-day change reported; momentum is assumed flat.');
   if (p.chains.length === 1) risks.push('Single-chain TVL; a chain-level shock hits the whole position.');
-  if (p.tvl_usd < 20_000_000) risks.push('Thin TVL; slippage and exit liquidity need care.');
+  if (finitePositive(p.tvl_usd) < 20_000_000) risks.push('Thin TVL; slippage and exit liquidity need care.');
   return risks;
 }
 
@@ -780,7 +1096,10 @@ export function risksFor(
  */
 export function buildBoard(
   snapshot: Snapshot,
-  farmSteps: (p: Protocol, ctx: { age: number | null; tier: 'watchlist' | 'early'; rank: number; hosted: boolean }) => string[],
+  farmSteps: (
+    p: Protocol,
+    ctx: { age: number | null; tier: 'watchlist' | 'early'; rank: number; hosted: boolean },
+  ) => string[] | FarmPlan,
 ): RadarData {
   const calibration = calibrateComps(snapshot);
   const { comps } = calibration;
@@ -798,15 +1117,18 @@ export function buildBoard(
     brandGroups.set(key, group);
   }
   const scored = candidates.map((p) => {
-    const comp = comps.get(p.category ?? 'Uncategorized')!;
+    const category = p.category ?? 'Uncategorized';
+    const comp = comps.get(category)!;
     const hosted = isHosted(p, snapshot, watchlist);
     const sharesTradedBrand = matchesTradedBrand(p, tradedBrands);
     const tradedParent = hosted && sharesTradedBrand;
     const earlyTradedBrandMatch = !hosted && sharesTradedBrand;
     const scoredRow = impliedValue(p, comp, calibration, snapshot.as_of, hosted, tradedParent);
-    return { p, comp, hosted, tradedParent, earlyTradedBrandMatch, ...scoredRow };
+    return { p, category, comp, hosted, tradedParent, earlyTradedBrandMatch, ...scoredRow };
   });
-  scored.sort((a, b) => b.value - a.value || b.p.tvl_usd - a.p.tvl_usd || compareStrings(a.p.slug, b.p.slug));
+  scored.sort(
+    (a, b) => b.value - a.value || finitePositive(b.p.tvl_usd) - finitePositive(a.p.tvl_usd) || compareStrings(a.p.slug, b.p.slug),
+  );
   const rows: BoardRow[] = scored.map((s, i) => {
     const rank = i + 1;
     const tier = watchlist.has(s.p.slug) ? ('watchlist' as const) : ('early' as const);
@@ -814,13 +1136,44 @@ export function buildBoard(
     const key = brandKey(s.p);
     const group = key === null ? [] : (brandGroups.get(key) ?? []);
     const siblings = group.length >= 2 ? group.length - 1 : 0;
+    const belowCompFloor = finitePositive(s.p.tvl_usd) < COMP_TVL_FLOOR_USD;
+    const missingInputs = (s.age === null ? 1 : 0) + (s.p.change_7d === null || !Number.isFinite(s.p.change_7d) ? 1 : 0);
+    const rowEvidence = evidenceTier(s.comp.traded, {
+      distinctTokens: s.comp.distinct_tokens,
+      uncategorized: s.category === 'Uncategorized',
+      belowCompFloor,
+      hosted,
+      missingInputs,
+    });
+    const downgradeReasons: string[] = [];
+    if (rowEvidence !== s.comp.evidence) {
+      if (hosted) downgradeReasons.push('hosted standalone prior');
+      if (belowCompFloor) downgradeReasons.push('sub-$25M TVL extrapolation');
+      if (missingInputs >= 2) downgradeReasons.push('missing listing and momentum data');
+    }
+    const plan = farmSteps(s.p, { age: s.age, tier, rank, hosted });
+    const farm: FarmPlan = Array.isArray(plan)
+      ? {
+          steps: plan,
+          position_low_usd: 0,
+          position_high_usd: 0,
+          setup_minutes: 0,
+          weekly_minutes: 0,
+          tx_per_month: 0,
+          gas_per_tx_low_usd: 0,
+          gas_per_tx_high_usd: 0,
+          monthly_gas_low_usd: 0,
+          monthly_gas_high_usd: 0,
+          primary_chain: s.p.chains[0] ?? '',
+        }
+      : plan;
     return {
       slug: s.p.slug,
       name: s.p.name,
       rank,
       implied_value_usd: s.value,
-      farm_steps: farmSteps(s.p, { age: s.age, tier, rank, hosted }),
-      category: s.p.category ?? 'Uncategorized',
+      farm_steps: farm.steps,
+      category: s.category,
       chains: s.p.chains,
       tvl_usd: s.p.tvl_usd,
       change_7d: s.p.change_7d,
@@ -838,9 +1191,31 @@ export function buildBoard(
       pre_discount_value_usd: s.preDiscountValue,
       comp_median_ratio: s.comp.median_ratio,
       comp_traded: s.comp.traded,
+      value_low_usd: s.valueLow,
+      value_high_usd: s.valueHigh,
+      multiple_low: s.multipleLow,
+      multiple_high: s.multipleHigh,
+      fdv_low_usd: s.fdvLow,
+      fdv_high_usd: s.fdvHigh,
+      evidence: rowEvidence,
+      why_rank: whyRank(s.p, s.comp, s, rank, hosted, {
+        tradedParent: s.tradedParent,
+        rowEvidence,
+        downgradeReasons,
+      }),
+      farm_position_low_usd: farm.position_low_usd,
+      farm_position_high_usd: farm.position_high_usd,
+      farm_setup_minutes: farm.setup_minutes,
+      farm_weekly_minutes: farm.weekly_minutes,
+      farm_tx_per_month: farm.tx_per_month,
+      farm_gas_per_tx_low_usd: farm.gas_per_tx_low_usd,
+      farm_gas_per_tx_high_usd: farm.gas_per_tx_high_usd,
+      farm_monthly_gas_low_usd: farm.monthly_gas_low_usd,
+      farm_monthly_gas_high_usd: farm.monthly_gas_high_usd,
+      farm_primary_chain: farm.primary_chain,
       siblings,
-      brand: siblings > 0 ? s.p.name.split(' ')[0]! : '',
-      brand_tvl_usd: siblings > 0 ? group.reduce((sum, p) => sum + p.tvl_usd, 0) : s.p.tvl_usd,
+      brand: siblings > 0 ? (s.p.name.trim().split(/\s+/)[0] ?? '') : '',
+      brand_tvl_usd: siblings > 0 ? group.reduce((sum, p) => sum + finitePositive(p.tvl_usd), 0) : finitePositive(s.p.tvl_usd),
       signals: signalsFor(s.p, s.age, tier, hosted),
       risks: risksFor(s.p, s.age, hosted, s.tradedParent, s.earlyTradedBrandMatch),
     };
@@ -854,6 +1229,8 @@ export function buildBoard(
     watchlist_size: snapshot.watchlist.length,
     hosted_size: rows.filter((r) => r.hosted).length,
     global_median_ratio: calibration.globalMedian,
+    global_q25_ratio: calibration.globalQ25,
+    global_q75_ratio: calibration.globalQ75,
     size_slope: calibration.sizeSlope,
     size_ref_usd: calibration.sizeRefUsd,
     comps_used: calibration.compsUsed,
@@ -879,6 +1256,18 @@ export function boardIssue(rows: BoardRow[], snapshot: Snapshot): string | null 
     if (!Number.isInteger(row.implied_value_usd) || row.implied_value_usd <= 0) return `row ${row.slug} value is not a positive whole number`;
     if (row.implied_value_usd > 100_000_000_000_000) return `row ${row.slug} value is over the cap`;
     if (row.implied_value_usd > previous) return `value rises at rank ${row.rank}`;
+    if (
+      !Number.isFinite(row.value_low_usd) ||
+      !Number.isFinite(row.value_high_usd) ||
+      row.value_low_usd <= 0 ||
+      row.value_low_usd > row.implied_value_usd ||
+      row.implied_value_usd > row.value_high_usd
+    ) {
+      return `row ${row.slug} interval does not bracket implied_value_usd`;
+    }
+    if (!Number.isFinite(row.fdv_low_usd) || !Number.isFinite(row.fdv_high_usd) || row.fdv_low_usd <= 0 || row.fdv_low_usd > row.fdv_high_usd) {
+      return `row ${row.slug} FDV envelope is invalid`;
+    }
     previous = row.implied_value_usd;
     values.add(row.implied_value_usd);
     if (row.farm_steps.length < 3 || row.farm_steps.length > 12) return `row ${row.slug} holds ${row.farm_steps.length} farm steps`;

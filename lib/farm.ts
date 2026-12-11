@@ -1,343 +1,717 @@
 // Farm plans: concrete steps to build a usage history with a protocol
 // before any token exists. Each plan is assembled from the protocol's own
-// snapshot facts (its chains, its category, its TVL tier) and a category
-// playbook, and every step states what it costs and how long it takes.
-// The plans assume no points program exists: they build the on-chain
-// footprint (deposits, trades, votes) that any future distribution would
-// have to measure, and they say so.
+// snapshot facts (its chains, category, TVL tier, 7-day momentum, age,
+// rank and hosted status) and a category playbook, with single-source
+// cost/time budgets and exact tranche arithmetic. No points program or
+// future distribution is assumed anywhere: the plan builds the on-chain
+// footprint that any future distribution would have to measure.
 
-import type { Protocol } from './model.ts';
+import type { FarmPlan, Protocol } from './model.ts';
 
 interface Playbook {
-  /** The core product action, with {size} and {chain} placeholders. */
+  /** The core product action, with {name}, {chain} and {size} placeholders. */
   core: string;
-  /** The recurring activity that keeps the footprint alive. */
+  /** Recurring activity (without hardcoded minutes/gas so Step 4's profile is the single source of truth). */
   cadence: string;
-  /** Category-specific risk note. */
+  /** Category-specific risk note (without conflicting TVL-drop % rules; Step 7 sets unified numeric exits). */
   risk: string;
+  /** Short description of what setup time covers for this category. */
+  setupWork: string;
+  /** Whether governance/testnet participation is typical ('defi') or off-chain/custodial channels apply ('custodial'). */
+  channelStyle: 'defi' | 'custodial';
 }
 
 const PLAYBOOKS: Record<string, Playbook> = {
   'Risk Curators': {
     core: 'Deposit {size} into one of {name}\'s curated vaults on {chain}; pick a vault whose allocations you can read on-chain, and note the curator fee before confirming.',
-    cadence: 'Check the vault allocation weekly (5 minutes); add a small top-up after any week the vault holds its TVL, so your deposit history shows persistence, not one lucky day.',
-    risk: 'Curator risk is real: a bad allocation can lose principal. Cap this position at money you can leave for 3+ months and exit if the vault\'s largest allocation stops being a blue-chip market.',
+    cadence: 'Check the vault allocation weekly and add a small top-up after weeks the vault holds its TVL, so your deposit history shows persistence rather than one entry.',
+    risk: 'Curator risk is real: a bad allocation can lose principal. Cap exposure to capital you can lock for 3+ months and exit if the vault\'s top allocation leaves blue-chip markets.',
+    setupWork: 'to compare vault allocations and confirm the first deposit',
+    channelStyle: 'defi',
   },
   Dexs: {
-    core: 'Provide {size} of liquidity to a major pool on {name} ({chain}), favouring a stable or blue-chip pair over a memecoin pool, and make two or three real swaps through the interface the same day.',
-    cadence: 'Swap a small amount weekly and rebalance the LP monthly (about 10 minutes and a few dollars of gas on {chain}); volume plus LP time is the footprint a DEX can measure.',
-    risk: 'Impermanent loss applies to volatile pairs. Start with a stable pair, track fees against IL monthly, and withdraw if IL passes the fees earned by 2%.',
+    core: 'Provide {size} of liquidity to a major stable or blue-chip pool on {name} ({chain}), and make two or three genuine swaps through the interface the same day.',
+    cadence: 'Make periodic swaps and rebalance the LP monthly; cumulative volume plus LP duration is the footprint a DEX can measure.',
+    risk: 'Impermanent loss applies to volatile pairs. Start with a stable pair, track fees against IL monthly, and withdraw if IL passes fees earned by 2%.',
+    setupWork: 'for the LP deposit and initial swaps',
+    channelStyle: 'defi',
   },
   'Onchain Capital Allocator': {
-    core: 'Deposit {size} into {name}\'s allocator vault on {chain} and record which strategies it routes to; allocators reward early depositors who stay through a full market swing.',
-    cadence: 'Review the strategy mix every two weeks (10 minutes) and top up in small tranches rather than one lump, building a deposit ladder across different market weeks.',
-    risk: 'Allocator strategies can lever or chase yield. Read the strategy list before depositing and leave if the allocator starts routing to markets you cannot verify.',
+    core: 'Deposit {size} into {name}\'s allocator vault on {chain} and record which strategies it routes to; allocators reward depositors who stay through a market swing.',
+    cadence: 'Review the strategy mix bi-weekly and top up in tranches rather than one lump, building a deposit ladder across different market weeks.',
+    risk: 'Allocator strategies can lever or chase yield. Read the strategy list before depositing and exit if routing shifts to markets you cannot verify.',
+    setupWork: 'to inspect the strategy list and fund the vault',
+    channelStyle: 'defi',
   },
   RWA: {
-    core: 'Buy {size} of {name}\'s tokenized real-world asset on {chain} (complete any identity check the issuer requires first; eligibility varies by country) and hold it in your own wallet.',
-    cadence: 'Hold through at least one yield distribution cycle, then add a second tranche; RWA footprints are measured in holding time and balance, not transaction count.',
-    risk: 'RWA tokens carry issuer and redemption risk, and some are geo-restricted. Confirm you can redeem before sizing up, and never hold more than you could exit in one redemption window.',
+    core: 'Buy {size} of {name}\'s tokenized real-world asset on {chain} (complete any issuer KYC first; eligibility varies by jurisdiction) and hold it in self-custody if permitted.',
+    cadence: 'Hold through at least one yield distribution cycle before adding a follow-on tranche; RWA footprints are measured in holding duration and balance.',
+    risk: 'RWA tokens carry issuer, KYC and redemption risk. Confirm redemption mechanics before sizing up and never hold more than one redemption window allows.',
+    setupWork: 'including issuer identity checks and the first purchase',
+    channelStyle: 'custodial',
   },
   Lending: {
-    core: 'Supply {size} of a blue-chip asset to {name} on {chain}, then borrow about 20% of its value in a stablecoin and supply that back once: one careful loop proves real usage without leverage risk.',
-    cadence: 'Keep the health factor above 2.0 and check it weekly (2 minutes); repay and re-borrow a small slice monthly so both sides of your history stay active.',
-    risk: 'Liquidation is the failure mode. Keep borrowing under 25% of collateral value, set a price alert 20% above your liquidation line, and repay first if TVL drops 15% in a week.',
+    core: 'Supply {size} of a blue-chip asset to {name} on {chain}, borrow about 20% of its value in a stablecoin and supply that back once: one conservative loop proves usage without leverage risk.',
+    cadence: 'Check health factor weekly (keep above 2.0) and repay/re-borrow a small slice monthly so both supply and borrow sides stay active.',
+    risk: 'Liquidation is the primary failure mode. Keep borrowing under 25% of collateral value and set a price alert 20% above your liquidation line.',
+    setupWork: 'for the supply, conservative borrow and alert setup',
+    channelStyle: 'defi',
   },
   Yield: {
-    core: 'Deposit {size} into {name}\'s main yield vault on {chain} and turn on auto-compounding if the vault offers it; note the vault\'s strategy and its withdrawal terms.',
-    cadence: 'Leave the deposit for at least 8 weeks and harvest or top up monthly (5 minutes); vault age and balance persistence are what a launch snapshot can see.',
-    risk: 'Yield vaults stack smart-contract risk. Split any larger amount across two vaults and exit if the strategy changes to one you cannot explain.',
+    core: 'Deposit {size} into {name}\'s main yield vault on {chain}, enabling auto-compounding if offered; note the underlying strategy and withdrawal queue terms.',
+    cadence: 'Leave the deposit active for at least 8 weeks and harvest or top up monthly; vault age and balance persistence are what snapshots see.',
+    risk: 'Yield vaults stack smart-contract risk. Split larger amounts across two vaults and exit if the strategy shifts to one you cannot explain.',
+    setupWork: 'to inspect vault withdrawal terms and deposit',
+    channelStyle: 'defi',
   },
   'Yield Aggregator': {
     core: 'Deposit {size} into a {name} aggregator vault on {chain}, choosing a strategy built on blue-chip pools rather than the highest headline APY.',
-    cadence: 'Check the strategy weekly (5 minutes); aggregators rotate strategies, and staying through a rotation is a stronger signal than depositing once.',
-    risk: 'Aggregated strategies compound contract risk across protocols. Treat the headline APY as a warning sign when it is far above the underlying pool\'s own yield.',
+    cadence: 'Review strategy rotations weekly; staying deposited through a rotation signals real usage more clearly than one short deposit.',
+    risk: 'Aggregators compound contract risk across protocols. Treat headline APY far above the underlying pool\'s native yield as a warning sign.',
+    setupWork: 'to compare underlying pools and fund the vault',
+    channelStyle: 'defi',
   },
   Derivatives: {
-    core: 'Open a small, fully-collateralised position on {name} ({chain}) with {size} of margin: one modest directional or hedged trade you understand, sized so a 30% adverse move cannot liquidate you.',
-    cadence: 'Trade at least twice a month and keep cumulative volume growing slowly; derivatives footprints are volume and time, and both are cheap to build at small size.',
-    risk: 'Leverage can erase the margin. Use at most 3x, predefine a stop, and never add margin to a losing position to chase a farming target.',
+    core: 'Open a small, well-collateralised position on {name} ({chain}) with {size} of margin: one directional or hedged trade sized so a 30% adverse move cannot liquidate you.',
+    cadence: 'Trade periodically and grow cumulative volume steadily; derivatives footprints measure volume and active weeks, both cheap at small size.',
+    risk: 'Leverage can erase margin quickly. Cap leverage at 3x, predefine a hard stop, and never add margin to a losing trade to chase activity.',
+    setupWork: 'to set margin alerts and place the opening trade',
+    channelStyle: 'defi',
   },
   CDP: {
-    core: 'Open a collateralised position on {name} ({chain}): lock {size} of blue-chip collateral and mint about 25% of its value in the protocol\'s stablecoin, then use part of it in a lending or LP market.',
-    cadence: 'Keep the collateral ratio above 250% and check weekly (2 minutes); minting, using and repaying in small cycles builds a fuller history than minting once.',
-    risk: 'A sharp collateral drop can liquidate the position. Mint conservatively, keep spare collateral ready to top up, and repay if the stablecoin trades 2% off peg for a day.',
+    core: 'Open a collateralised position on {name} ({chain}): lock {size} of blue-chip collateral, mint about 25% of its value in the protocol\'s stablecoin, and deploy part in an LP or lending pool.',
+    cadence: 'Keep the collateral ratio above 250% on weekly checks; minting, using and repaying in small cycles builds a fuller history than minting once.',
+    risk: 'Sharp collateral drops trigger liquidations. Keep spare collateral ready to top up and repay if the stablecoin trades 2% off peg for a day.',
+    setupWork: 'to lock collateral, mint conservatively and set alerts',
+    channelStyle: 'defi',
   },
   'Basis Trading': {
-    core: 'Open a delta-neutral basis position through {name} on {chain} with {size}: long the spot asset, short the perp, so funding rather than direction is the exposure.',
-    cadence: 'Monitor funding weekly (5 minutes) and roll or resize when funding flips negative for a full week; persistence through a funding cycle is the signal.',
-    risk: 'Basis trades fail on liquidation of the short leg and on funding reversals. Keep margin buffer above 40% and close if funding stays negative 7 days.',
+    core: 'Open a delta-neutral basis position through {name} on {chain} with {size}: long spot, short perp, isolating funding rather than directional price moves.',
+    cadence: 'Monitor funding rates weekly and roll or resize when funding stays negative for a full week; persistence across a funding cycle is the signal.',
+    risk: 'Basis trades fail on short-leg liquidation or sustained negative funding. Keep margin buffer above 40% and close if funding stays negative 7 days.',
+    setupWork: 'to set up both legs and margin buffers',
+    channelStyle: 'defi',
   },
   Chain: {
-    core: 'Bridge {size} onto {name} and use its native apps the same week: a swap, a lend or a stake, so the address holds real activity and not just a bridged balance.',
-    cadence: 'Transact weekly for the first two months (a few cents to a few dollars of gas); chain footprints are measured in active weeks and contract diversity.',
-    risk: 'New chains carry bridge and sequencer risk. Bridge in tranches, keep the majority of funds on the source chain until the destination proves stable.',
+    core: 'Bridge {size} onto {name} and use its native apps the same week (a swap, lend or stake), so the address holds real contract activity rather than an idle bridged balance.',
+    cadence: 'Interact across distinct native contracts over the first two months; chain footprints measure active weeks and contract diversity.',
+    risk: 'New chains carry bridge and sequencer risk. Keep the bulk of your capital on the source chain until bridge exits prove reliable.',
+    setupWork: 'for bridge settlement and the first native-app actions',
+    channelStyle: 'defi',
   },
   'Staking Pool': {
-    core: 'Stake {size} through {name} on {chain} and keep the liquid staking receipt in your wallet; choose a pool with a public validator set and a readable fee.',
-    cadence: 'Hold the stake for 3+ months and add one top-up; staking footprints are duration-weighted, so time in the pool matters more than transaction count.',
-    risk: 'Slashing and depeg risk sit with the pool. Check the receipt token\'s market price weekly and exit if it trades 1% under the underlying for a sustained period.',
+    core: 'Stake {size} through {name} on {chain} and hold the staking receipt in your wallet; pick a pool with a public validator set and transparent fee.',
+    cadence: 'Hold the stake for 3+ months with an occasional top-up; staking footprints are duration-weighted, so time in the pool outweighs tx count.',
+    risk: 'Slashing and receipt depeg sit with the pool. Check the receipt\'s secondary-market price weekly and exit if it trades 1% under par persistently.',
+    setupWork: 'to compare validator sets and submit the first stake',
+    channelStyle: 'defi',
   },
   Restaking: {
-    core: 'Restake {size} of an already-staked asset through {name} on {chain}, choosing operators with a public track record and the lowest slashing exposure you can verify.',
-    cadence: 'Review operator performance monthly (10 minutes) and keep the restake in place through at least one full quarter; restaking footprints are balance times duration.',
-    risk: 'Restaking stacks slashing conditions. Only restake assets you already hold staked, and withdraw if an operator is slashed or stops publishing attestations.',
+    core: 'Restake {size} of an already-staked asset through {name} on {chain}, choosing operators with public track records and verifiable slashing limits.',
+    cadence: 'Review operator attestations monthly and hold through a full quarter; restaking footprints are balance multiplied by duration.',
+    risk: 'Restaking stacks slashing conditions. Only restake assets you already hold staked, and withdraw if an operator is slashed or stops attesting.',
+    setupWork: 'to review operator track records and delegate',
+    channelStyle: 'defi',
   },
   'Collateral Markets': {
-    core: 'Provide {size} of collateral to {name}\'s markets on {chain} and, if the protocol offers it, delegate or vault the collateral so it is actively securing services.',
-    cadence: 'Keep the collateral in place for a full quarter and review monthly which services it secures; collateral footprints grow with duration and service count.',
-    risk: 'Collateral can be slashed for the services it secures. Read the slashing conditions before depositing and cap exposure at a small share of your portfolio.',
+    core: 'Provide {size} of collateral to {name}\'s markets on {chain} and delegate or vault it if supported, so the capital actively secures services.',
+    cadence: 'Keep collateral active for a full quarter and audit which services it secures monthly; footprints grow with duration and service coverage.',
+    risk: 'Collateral can be slashed by secured services. Read slashing parameters before depositing and keep exposure bounded.',
+    setupWork: 'to read slashing terms and supply collateral',
+    channelStyle: 'defi',
   },
   'Liquidity Manager': {
-    core: 'Deposit {size} into a {name} managed-liquidity vault on {chain}; managed ranges remove the daily rebalancing work while keeping your capital in the pools.',
-    cadence: 'Check fees versus impermanent loss monthly (10 minutes) and stay through at least one volatile month; managers measure deposit age, not clicks.',
-    risk: 'Managed LP still carries impermanent loss and manager risk. Compare net return against simply holding the pair before adding more.',
+    core: 'Deposit {size} into a {name} managed-liquidity vault on {chain}, delegating range rebalancing while keeping capital active in core pools.',
+    cadence: 'Compare fees earned against impermanent loss monthly and stay through a volatile month; managers weight deposit age over click count.',
+    risk: 'Managed LP still carries IL and manager risk. Benchmark net returns against simply holding the pair before adding more.',
+    setupWork: 'to compare managed ranges and deposit',
+    channelStyle: 'defi',
   },
   'Leveraged Farming': {
-    core: 'Open a small leveraged farm on {name} ({chain}) with {size} of equity at the lowest leverage offered, in a stable pair, so liquidation distance stays wide.',
-    cadence: 'Check the position twice a week (2 minutes each) and harvest rewards weekly; leveraged positions need active watching, which itself builds history.',
-    risk: 'Leverage plus LP is the riskiest plan on this board. Keep leverage at the minimum, set alerts, and close immediately if the pair depegs.',
+    core: 'Open a small leveraged farm on {name} ({chain}) with {size} of equity at the minimum leverage offered in a stable pair, keeping liquidation distance wide.',
+    cadence: 'Check margin health twice weekly and harvest rewards regularly; leveraged positions demand active monitoring.',
+    risk: 'Leverage plus LP is among the highest-risk profiles on this board. Keep leverage at minimum, set alerts, and close immediately on any pair depeg.',
+    setupWork: 'to configure minimum leverage and liquidation alerts',
+    channelStyle: 'defi',
   },
   Farm: {
     core: 'Deposit {size} into {name}\'s core farm pool on {chain}, favouring a blue-chip or stable pair over the highest advertised APR.',
-    cadence: 'Harvest and re-deposit weekly (5 minutes); farms measure deposit duration and harvest cadence, both cheap to sustain at small size.',
-    risk: 'Farm APRs collapse when incentives end. Size for the underlying pool\'s real fees, not the incentive rate, and leave if TVL halves in a week.',
+    cadence: 'Harvest and re-deposit on a steady cadence; farms measure deposit duration and compounding continuity.',
+    risk: 'Incentive APRs decay rapidly once emissions end. Size for the underlying pool\'s organic fees, not headline reward rates.',
+    setupWork: 'to verify pool fees and submit the deposit',
+    channelStyle: 'defi',
   },
   'Anchor BTC': {
-    core: 'Bring {size} of BTC exposure onto {chain} through {name} and put the wrapped BTC to work in one lending or LP market the same week.',
-    cadence: 'Keep the BTC deployed for 3+ months and add one small tranche; BTC-denominated footprints are rare and measured by duration.',
-    risk: 'Wrapped BTC carries custodian and bridge risk. Verify the backing model first and keep the position small enough to exit through the bridge in one day.',
+    core: 'Bring {size} of BTC exposure onto {chain} through {name} and deploy the wrapped BTC in one lending or LP market the same week.',
+    cadence: 'Keep the BTC deployed for 3+ months and add a follow-on tranche; BTC-denominated footprints are duration-weighted.',
+    risk: 'Wrapped BTC carries custodian and bridge risk. Verify the proof-of-reserve or backing model first and keep exits feasible within one day.',
+    setupWork: 'for BTC confirmation, bridge checks and initial deployment',
+    channelStyle: 'defi',
   },
   'Decentralized BTC': {
-    core: 'Mint or buy {size} of {name}\'s decentralized BTC on {chain} and use it in one DeFi market, so the address shows both holding and usage.',
-    cadence: 'Hold for a full quarter and transact monthly; decentralized-BTC footprints reward holders who also provide liquidity or collateral.',
-    risk: 'Decentralized BTC designs vary in collateral quality. Read the mint and redemption mechanics before sizing, and test a small redemption first.',
+    core: 'Mint or buy {size} of {name}\'s decentralized BTC on {chain} and deploy it in one DeFi market so the address shows both holding and usage.',
+    cadence: 'Hold for a full quarter and transact periodically; decentralized-BTC footprints reward holders who also supply liquidity or collateral.',
+    risk: 'Collateral backing varies across designs. Read mint/redemption mechanics first and test a small redemption before scaling.',
+    setupWork: 'including a small test redemption check',
+    channelStyle: 'defi',
   },
   CeDeFi: {
-    core: 'Place {size} into {name}\'s CeDeFi yield product on {chain} only after reading its custody terms; keep the on-chain receipt, if any, in your own wallet.',
-    cadence: 'Review statements monthly and test a small withdrawal in the first month; a CeDeFi footprint is only worth building if withdrawals demonstrably work.',
-    risk: 'CeDeFi adds counterparty risk on top of contract risk. Cap exposure strictly, withdraw profits regularly, and exit on any withdrawal delay.',
+    core: 'Place {size} into {name}\'s CeDeFi yield product on {chain} only after reading its custody terms; hold any on-chain receipt token in your own wallet.',
+    cadence: 'Review statements monthly and test a small withdrawal in month 1; a CeDeFi footprint is only viable if redemptions clear reliably.',
+    risk: 'CeDeFi stacks custodian counterparty risk onto smart-contract risk. Withdraw profits regularly and exit immediately on any withdrawal delay.',
+    setupWork: 'to read custody terms before funding',
+    channelStyle: 'custodial',
   },
   'Dual-Token Stablecoin': {
-    core: 'Mint or buy {size} of {name}\'s stablecoin on {chain} and provide liquidity for it in its main pool, so you hold both the stablecoin and its governance-side exposure.',
-    cadence: 'Keep the LP position for 2+ months and rebalance monthly; stablecoin ecosystems measure liquidity providers by duration.',
-    risk: 'Dual-token designs can depeg under stress. Watch the peg weekly and exit the LP if the stablecoin trades 1.5% off peg for more than a day.',
+    core: 'Mint or buy {size} of {name}\'s stablecoin on {chain} and supply it to its main liquidity pool so you hold active ecosystem exposure.',
+    cadence: 'Hold the LP position for 2+ months and rebalance monthly; stablecoin protocols weight liquidity duration.',
+    risk: 'Dual-token designs can depeg under stress. Monitor the peg weekly and exit the LP if the stablecoin trades 1.5% off peg for over a day.',
+    setupWork: 'for the mint and initial LP deposit',
+    channelStyle: 'defi',
   },
   'Stablecoin Wrapper': {
-    core: 'Wrap {size} of stablecoins through {name} on {chain} and use the wrapped asset in one lending or LP market, keeping the wrapper balance active rather than idle.',
-    cadence: 'Transact monthly with the wrapped asset (5 minutes); wrapper footprints are balance plus usage across partner markets.',
-    risk: 'A wrapper is only as good as its redemption path. Test unwrapping a small amount first and keep the position redeemable within one day.',
+    core: 'Wrap {size} of stablecoins through {name} on {chain} and deploy the wrapped asset into a lending or LP partner market rather than leaving it idle.',
+    cadence: 'Transact periodically with the wrapped asset across partner markets; wrapper footprints pair balance with active usage.',
+    risk: 'A wrapper is only as safe as its redemption path. Test unwrapping a small slice first and ensure same-day redeemability.',
+    setupWork: 'including a small test unwrap',
+    channelStyle: 'defi',
   },
   'Prediction Market': {
-    core: 'Trade small, informed positions on {name} ({chain}) with {size} total stake: a few markets you actually have a view on, sized so being wrong costs little.',
-    cadence: 'Trade at least monthly and keep a simple record of your calls; prediction footprints are participation and calibration over time, not one big bet.',
-    risk: 'Prediction markets can go to zero on resolution. Never stake more than 1-2% of the farming budget on a single market.',
+    core: 'Place small, informed positions on {name} ({chain}) with {size} total stake across a few markets where you hold a genuine view.',
+    cadence: 'Trade at least monthly and log your calls; prediction footprints measure recurring participation and resolution history, not one binary bet.',
+    risk: 'Markets resolve to zero when wrong. Never stake more than 1-2% of your farming budget on any single outcome.',
+    setupWork: 'to read resolution rules on two or three markets before staking',
+    channelStyle: 'defi',
   },
   Payments: {
-    core: 'Route real payments through {name} on {chain}: fund {size} and make several genuine transfers or merchant payments over the first month.',
-    cadence: 'Transact weekly in small amounts; payment footprints are frequency and counterparty diversity, both free to build at small size.',
-    risk: 'Payment rails can freeze or geo-restrict accounts. Keep balances small, withdraw regularly, and confirm the service operates in your country.',
+    core: 'Route genuine transfers through {name} on {chain}: fund {size} and complete several real payments or peer transfers over month 1.',
+    cadence: 'Send small recurring transfers across distinct counterparties; payment footprints measure frequency and recipient diversity.',
+    risk: 'Payment rails can freeze or geo-restrict accounts. Keep idle balances low, withdraw regularly, and verify local availability.',
+    setupWork: 'to fund the account and verify transfer rails',
+    channelStyle: 'custodial',
   },
   Insurance: {
-    core: 'Either buy a small cover policy through {name} on {chain} or underwrite {size} into its cover pool, whichever side you understand better; read the claims terms first.',
-    cadence: 'Hold cover or underwriting through a full policy period (usually 90 days) and renew once; insurance footprints are duration-based.',
-    risk: 'Underwriting can lose principal on a valid claim. Only underwrite risks you can evaluate, and cap exposure at a small, fixed amount.',
+    core: 'Buy a small cover policy through {name} on {chain} or underwrite {size} into its cover pool, choosing the side whose claims terms you can evaluate.',
+    cadence: 'Hold cover or underwriting through a full policy period (typically 90 days) and renew once; insurance footprints are duration-based.',
+    risk: 'Underwriting can lose principal on valid claims. Evaluate claim triggers before depositing and keep exposure strictly bounded.',
+    setupWork: 'to read claims wording before underwriting or buying cover',
+    channelStyle: 'defi',
   },
   Indexes: {
-    core: 'Buy {size} of {name}\'s index product on {chain} and hold it; index footprints are holding duration and balance, so patience beats trading.',
-    cadence: 'Add a small tranche monthly and check the index composition quarterly (10 minutes); steady accumulation is the signal.',
-    risk: 'Index products carry the risks of every constituent plus the issuer. Read the methodology and exit if constituents change to assets you would not hold directly.',
+    core: 'Buy {size} of {name}\'s index product on {chain} and hold it; index footprints reward holding duration and steady balance.',
+    cadence: 'Add small follow-on tranches periodically and audit constituent weights quarterly; steady accumulation beats churning.',
+    risk: 'Indexes inherit constituent plus issuer risk. Read rebalancing rules and exit if constituents shift to assets you would not hold directly.',
+    setupWork: 'to read index methodology and execute the purchase',
+    channelStyle: 'defi',
   },
   'Governance Incentives': {
-    core: 'Use {name}\'s governance incentives on {chain} as designed: provide the incentivised liquidity with {size} and vote in every governance round while you hold the position.',
-    cadence: 'Vote in each round (5 minutes) and keep the position through at least two full incentive epochs; governance footprints combine capital and participation.',
-    risk: 'Incentive programs end and votes can be bought. Size for the underlying position\'s merit, not the incentive, and leave when an epoch ends without renewal.',
+    core: 'Provide {size} to {name}\'s incentivised pool on {chain} and vote in every governance round while you hold the position.',
+    cadence: 'Vote each round and hold across at least two full incentive epochs; governance footprints pair capital with active voting.',
+    risk: 'Incentives expire and votes can be mercenary. Size for the underlying pool\'s merit and exit if an epoch ends without renewal.',
+    setupWork: 'for the first deposit and governance vote',
+    channelStyle: 'defi',
   },
   'Crypto Card Issuer': {
-    core: 'If {name} issues cards in your country, open an account, fund {size} and make genuine small purchases over the first month; card footprints are spend history.',
-    cadence: 'Spend a little weekly and keep the account in good standing for 3+ months; issuers measure active months and transaction count.',
-    risk: 'Card programs carry issuer and freeze risk, and eligibility is geo-restricted. Keep balances small and never prepay more than a month of spending.',
+    core: 'If {name} serves your country, open an account, fund {size} on {chain} and make genuine small purchases over month 1; card footprints are spend history.',
+    cadence: 'Spend small amounts weekly off-chain and top up on-chain monthly; issuers track active months and verified spend.',
+    risk: 'Card programs carry issuer freeze and geo-restriction risk. Keep prepaid balances below one month of ordinary spending.',
+    setupWork: 'for account onboarding, KYC checks and initial funding',
+    channelStyle: 'custodial',
   },
   'OTC Marketplace': {
-    core: 'Place one or two small, fully-collateralised OTC trades through {name} on {chain} with {size}, using the protocol\'s escrow rather than trusting a counterparty directly.',
-    cadence: 'Repeat a small trade monthly; OTC footprints are completed-trade count and escrow usage, both built slowly and safely at small size.',
-    risk: 'OTC risk is counterparty and settlement risk. Only use the protocol\'s escrow, verify contract addresses, and never settle off-platform.',
+    core: 'Settle one or two small, fully collateralised trades through {name} on {chain} with {size}, using the protocol\'s escrow rather than direct counterparty trust.',
+    cadence: 'Repeat a small escrowed trade monthly; OTC footprints are completed-trade count and escrow usage.',
+    risk: 'OTC carries settlement and counterparty risk. Use official escrow contracts only and never settle off-platform.',
+    setupWork: 'to verify the escrow contract and settle the first small trade',
+    channelStyle: 'defi',
   },
   'Interest Rate Derivatives': {
-    core: 'Take a small fixed-rate position through {name} on {chain} with {size}: lock a rate on a blue-chip yield rather than speculating on rate direction.',
-    cadence: 'Hold to the first maturity (typically 1-3 months) and roll once; rate-market footprints are position duration and roll history.',
-    risk: 'Rate positions lose value when rates move against them. Size so a full adverse move costs under 5% of the position and read the settlement terms first.',
+    core: 'Take a small fixed-rate position through {name} on {chain} with {size}, locking yield on a blue-chip asset rather than speculating on rate spikes.',
+    cadence: 'Hold to the first maturity (typically 1-3 months) and roll once; rate-market footprints measure position duration and roll history.',
+    risk: 'Rate positions mark down when yields move against you. Size so an adverse shift costs under 5% and verify settlement mechanics first.',
+    setupWork: 'to verify maturity settlement terms and open the position',
+    channelStyle: 'defi',
   },
   'Cross Chain Bridge': {
-    core: 'Bridge {size} through {name} across two or three of its routes ({chain} included), completing each transfer fully rather than leaving funds mid-route.',
-    cadence: 'Bridge a small amount monthly on a different route; bridge footprints are route diversity and completed transfers.',
-    risk: 'Bridges are historically the most exploited contracts in DeFi. Bridge in tranches, verify contract addresses from official sources, and never bridge money you cannot afford to lose.',
+    core: 'Bridge {size} through {name} across two or three supported routes ({chain} included), completing every transfer end-to-end.',
+    cadence: 'Bridge a small slice monthly across different routes; bridge footprints measure route diversity and completed transfers.',
+    risk: 'Bridges are historically the highest-exploit contract class in DeFi. Verify contract addresses from official docs and bridge in bounded tranches.',
+    setupWork: 'to verify route contracts and complete the first transfer',
+    channelStyle: 'defi',
   },
   'CDP Manager': {
-    core: 'Open a managed CDP position through {name} on {chain} with {size} of collateral and let the manager maintain the ratio, checking its parameters before confirming.',
-    cadence: 'Review the managed ratio monthly (5 minutes) and keep the position for a full quarter; managed-CDP footprints are duration and collateral size.',
-    risk: 'Automation can fail in fast markets. Keep the target ratio conservative, set your own alerts, and be ready to repay manually.',
+    core: 'Open a managed CDP position through {name} on {chain} with {size} of collateral and inspect automation parameters before confirming.',
+    cadence: 'Audit the managed collateral ratio monthly and hold through a full quarter; managed-CDP footprints reward duration and collateral depth.',
+    risk: 'Automation can lag in sharp drawdowns. Set conservative target ratios, keep personal alerts active, and stay ready to repay manually.',
+    setupWork: 'to configure target ratios and personal liquidation alerts',
+    channelStyle: 'defi',
   },
   'Uncollateralized Lending': {
-    core: 'Lend a small {size} through {name} on {chain} only to borrowers whose repayment history the protocol publishes, spreading it across at least two borrowers.',
-    cadence: 'Lend in short cycles and re-lend repayments monthly; uncollateralised footprints are completed loan cycles.',
-    risk: 'Uncollateralised loans can default outright. Lend only money you can lose, diversify across borrowers, and stop after any missed repayment.',
+    core: 'Lend {size} through {name} on {chain} only to borrowers with published repayment histories, splitting across at least two borrowers.',
+    cadence: 'Lend in short cycles and re-deploy repayments monthly; credit footprints measure completed repayment cycles.',
+    risk: 'Uncollateralized loans can default outright. Diversify across borrowers, lend only risk capital, and halt additions after any missed payment.',
+    setupWork: 'to review borrower repayment histories before funding',
+    channelStyle: 'custodial',
   },
 };
 
 const DEFAULT_PLAYBOOK: Playbook = {
-  core: 'Use {name}\'s core product on {chain} with {size}: make the deposit, trade or stake the protocol exists for, in a size you can leave in place for a quarter.',
-  cadence: 'Repeat a small core action weekly for the first two months (5-10 minutes); a launch can only measure the history that exists, and weekly activity is the cheapest history to build.',
-  risk: 'Every pre-token protocol carries smart-contract and team risk. Cap the position, verify contract addresses from official sources, and exit if TVL falls 25% in a week without explanation.',
+  core: 'Use {name}\'s core product on {chain} with {size}: make the deposit, trade or stake the protocol exists for, sized for a full quarter.',
+  cadence: 'Repeat a small core action steadily over the first two months; any future distribution can only measure on-chain history that exists.',
+  risk: 'Pre-token protocols carry smart-contract and team risk. Verify contracts from official sources and keep exposure strictly within your tier cap.',
+  setupWork: 'to read product terms and execute the first position',
+  channelStyle: 'defi',
 };
-
-/** What the first core action costs in time and gas, appended to the core step. */
-const CORE_TIME: Record<string, string> = {
-  'Risk Curators': 'Budget about 20 minutes to compare vault allocations and a few dollars of gas on {chain} for the first deposit.',
-  Dexs: 'Budget about 15 minutes and $2-10 of gas on {chain} for the LP deposit and first swaps.',
-  'Onchain Capital Allocator': 'Budget about 20 minutes to read the strategy list and a few dollars of gas on {chain}.',
-  RWA: 'Budget 30-60 minutes including any identity check, plus a few dollars of gas on {chain}.',
-  Lending: 'Budget about 20 minutes and $2-10 of gas on {chain} for the supply, borrow and re-supply.',
-  Yield: 'Budget about 15 minutes and a few dollars of gas on {chain} for the first deposit.',
-  'Yield Aggregator': 'Budget about 20 minutes to compare strategies and a few dollars of gas on {chain}.',
-  Derivatives: 'Budget about 20 minutes to set margin alerts, plus $2-10 of gas on {chain}.',
-  CDP: 'Budget about 20 minutes and $2-10 of gas on {chain} to open and fund the position.',
-  'Basis Trading': 'Budget about 30 minutes to set up both legs and $5-15 of gas across the two venues.',
-  Chain: 'Budget about 20 minutes for the bridge transfer to settle, plus a few dollars of gas on both chains.',
-  'Staking Pool': 'Budget about 15 minutes to compare pools and a few dollars of gas on {chain}.',
-  Restaking: 'Budget about 20 minutes to review operators and a few dollars of gas on {chain}.',
-  'Collateral Markets': 'Budget about 20 minutes to read the slashing terms and a few dollars of gas on {chain}.',
-  'Liquidity Manager': 'Budget about 15 minutes and a few dollars of gas on {chain} for the first deposit.',
-  'Leveraged Farming': 'Budget about 20 minutes to set liquidation alerts, plus a few dollars of gas on {chain}.',
-  Farm: 'Budget about 15 minutes and a few dollars of gas on {chain} for the first deposit.',
-  'Anchor BTC': 'Budget about 30 minutes for the BTC transfer to confirm, plus bridge and gas fees.',
-  'Decentralized BTC': 'Budget about 20 minutes and a few dollars of gas on {chain}, including a small test redemption.',
-  CeDeFi: 'Budget about 30 minutes to read the custody terms before funding anything.',
-  'Dual-Token Stablecoin': 'Budget about 20 minutes and a few dollars of gas on {chain} for the mint and LP deposit.',
-  'Stablecoin Wrapper': 'Budget about 15 minutes and a few dollars of gas on {chain}, including a small test unwrap.',
-  'Prediction Market': 'Budget about 20 minutes to read two or three markets properly before staking anything.',
-  Payments: 'Budget about 15 minutes to fund the account; the transfers themselves cost cents on {chain}.',
-  Insurance: 'Budget about 30 minutes to read the claims terms before buying cover or underwriting.',
-  Indexes: 'Budget about 15 minutes to read the methodology and a few dollars of gas on {chain}.',
-  'Governance Incentives': 'Budget about 20 minutes for the first position and vote, plus a few dollars of gas on {chain}.',
-  'Crypto Card Issuer': 'Budget 20-40 minutes for account opening and identity checks.',
-  'OTC Marketplace': 'Budget about 30 minutes to verify the escrow contract and settle the first small trade.',
-  'Interest Rate Derivatives': 'Budget about 20 minutes to read the settlement terms and a few dollars of gas on {chain}.',
-  'Cross Chain Bridge': 'Budget about 15 minutes per route, plus bridge fees of a few dollars each.',
-  'CDP Manager': 'Budget about 20 minutes to set the target ratio and alerts, plus a few dollars of gas on {chain}.',
-  'Uncollateralized Lending': 'Budget about 30 minutes to review borrower histories before the first loan.',
-};
-const DEFAULT_CORE_TIME = 'Budget about 20 minutes and a few dollars of gas on {chain} for the first position.';
 
 /** Category-specific launch signals the monthly review watches for. */
 const WATCH_SIGNALS: Record<string, string> = {
-  'Risk Curators': 'a curator fee change, a new vault launch, or the curator publishing a points or loyalty page',
-  Dexs: 'a fee-switch vote, a new chain deployment, or the DEX publishing a points program',
-  'Onchain Capital Allocator': 'a new strategy launch, a governance forum opening, or the allocator announcing a foundation',
-  RWA: 'a new asset issuance, a redemption-window change, or the issuer announcing a governance token',
-  Lending: 'a new market listing, a risk-parameter vote, or the protocol opening a governance forum',
-  Yield: 'a new vault strategy, an auto-compound upgrade, or a points page appearing',
-  'Yield Aggregator': 'a strategy rotation announcement, a new vault, or a loyalty program',
-  Derivatives: 'a new market listing, a fee-tier change, or a points season announcement',
-  CDP: 'a stablecoin peg vote, a new collateral type, or a governance token proposal',
-  'Basis Trading': 'a funding-rate regime change, a new basis pair, or a points announcement',
-  Chain: 'a mainnet milestone, a grants program, or the chain announcing a token generation event',
-  'Staking Pool': 'a validator-set change, a fee vote, or the pool announcing a governance token',
-  Restaking: 'a new operator or service listing, a slashing-policy vote, or a points program',
-  'Collateral Markets': 'a new secured-service listing or a collateral-parameter vote',
-  'Liquidity Manager': 'a new managed-range product or a fee-sharing vote',
-  'Leveraged Farming': 'a leverage-cap change or an incentive epoch renewal',
-  Farm: 'an incentive epoch renewal or a new pool launch',
-  'Anchor BTC': 'a new BTC bridge route or a custody-model change',
-  'Decentralized BTC': 'a mint-cap change or a new collateral type',
-  CeDeFi: 'a custody-terms change or a withdrawal-policy update',
-  'Dual-Token Stablecoin': 'a peg-stability vote or a new collateral listing',
-  'Stablecoin Wrapper': 'a new partner market accepting the wrapped asset',
-  'Prediction Market': 'a new market category, a fee change, or a points season',
-  Payments: 'a new merchant integration or a fee-schedule change',
-  Insurance: 'a new cover product or a claims-policy vote',
-  Indexes: 'an index methodology change or a new index launch',
-  'Governance Incentives': 'the next incentive epoch announcement and its eligibility rules',
-  'Crypto Card Issuer': 'a new country launch or a rewards-program change',
-  'OTC Marketplace': 'a new escrow contract version or a fee change',
-  'Interest Rate Derivatives': 'a new maturity listing or a settlement-terms change',
-  'Cross Chain Bridge': 'a new route launch or a bridge contract upgrade',
-  'CDP Manager': 'a new managed-position strategy or a parameter vote',
-  'Uncollateralized Lending': 'a borrower-default report or a new credit-scoring release',
+  'Risk Curators': 'a curator fee change, a new vault launch, or a points/loyalty page',
+  Dexs: 'a fee-switch vote, a new chain deployment, or a points program',
+  'Onchain Capital Allocator': 'a new strategy launch, governance forum opening, or foundation notice',
+  RWA: 'a new asset issuance, redemption-window update, or governance token filing',
+  Lending: 'a new market listing, risk-parameter vote, or governance forum launch',
+  Yield: 'a new vault strategy, auto-compound upgrade, or points page',
+  'Yield Aggregator': 'a strategy rotation notice, new vault, or loyalty program',
+  Derivatives: 'a new market listing, fee-tier change, or points season',
+  CDP: 'a peg-stability vote, new collateral listing, or token proposal',
+  'Basis Trading': 'a funding-regime shift, new basis pair, or points notice',
+  Chain: 'a mainnet milestone, grants program, or TGE announcement',
+  'Staking Pool': 'a validator-set update, fee vote, or governance token notice',
+  Restaking: 'a new operator/service listing, slashing vote, or points program',
+  'Collateral Markets': 'a new secured-service listing or collateral-parameter vote',
+  'Liquidity Manager': 'a new managed-range product or fee-sharing vote',
+  'Leveraged Farming': 'a leverage-cap change or incentive epoch renewal',
+  Farm: 'an incentive epoch renewal or new core pool launch',
+  'Anchor BTC': 'a new BTC bridge route or custody-model update',
+  'Decentralized BTC': 'a mint-cap change or new collateral onboarding',
+  CeDeFi: 'a custody-terms revision or withdrawal-policy update',
+  'Dual-Token Stablecoin': 'a peg-stability vote or new collateral listing',
+  'Stablecoin Wrapper': 'a new partner market integrating the wrapped asset',
+  'Prediction Market': 'a new market category, fee change, or points season',
+  Payments: 'a new merchant integration or fee-schedule revision',
+  Insurance: 'a new cover product or claims-policy vote',
+  Indexes: 'an index methodology change or new index launch',
+  'Governance Incentives': 'the next incentive epoch announcement and eligibility rules',
+  'Crypto Card Issuer': 'a new country launch or rewards-program update',
+  'OTC Marketplace': 'a new escrow contract version or fee change',
+  'Interest Rate Derivatives': 'a new maturity listing or settlement-terms update',
+  'Cross Chain Bridge': 'a new route launch or bridge contract upgrade',
+  'CDP Manager': 'a new managed-position strategy or parameter vote',
+  'Uncollateralized Lending': 'a borrower-default report or credit-scoring release',
 };
-const DEFAULT_WATCH = 'a foundation announcement, a points page, or a governance token vote';
+const DEFAULT_WATCH = 'a foundation notice, points page, or governance token vote';
 
-/** Chains where a weekly transaction costs cents rather than dollars. */
-const CHEAP_CHAINS = new Set(['Base', 'Arbitrum', 'Optimism', 'Polygon', 'Solana', 'BSC', 'Avalanche', 'Gnosis', 'Linea', 'Scroll', 'zkSync Era', 'Mantle', 'Blast', 'Sonic', 'Berachain', 'Hyperliquid L1', 'Plasma', 'Monad']);
+/**
+ * Gas budget tiers by chain class. Planning budgets (not snapshot facts):
+ * an Ethereum-only protocol gets mainnet budgets and aggressive batching,
+ * whereas L2/alt-L1 protocols budget cents.
+ */
+interface GasTier {
+  rank: number;
+  low: number;
+  high: number;
+  reserve: number;
+  label: string;
+}
+const GAS_CENTS: GasTier = { rank: 0, low: 0.01, high: 0.5, reserve: 5, label: '$0.01-$0.50/tx' };
+const GAS_LOW: GasTier = { rank: 1, low: 0.5, high: 3, reserve: 15, label: '$0.50-$3/tx' };
+const GAS_BTC: GasTier = { rank: 2, low: 2, high: 15, reserve: 40, label: '$2-$15/tx (congestion-dependent)' };
+const GAS_MAINNET: GasTier = { rank: 3, low: 5, high: 25, reserve: 60, label: '$5-$25/tx' };
+
+const CENTS_CHAINS = new Set([
+  'Base', 'Arbitrum', 'Arbitrum Nova', 'Optimism', 'Polygon', 'Polygon zkEVM', 'Solana', 'BSC', 'Avalanche',
+  'Gnosis', 'xDai', 'Linea', 'Scroll', 'zkSync Era', 'Mantle', 'Blast', 'Sonic', 'Berachain', 'Hyperliquid L1',
+  'Plasma', 'Monad', 'Unichain', 'Ink', 'Sui', 'Aptos', 'Near', 'Stellar', 'Sei', 'Tron', 'TON', 'Starknet',
+  'World Chain', 'Zora', 'Fraxtal', 'Mode', 'Manta', 'Taiko', 'Kava', 'Celo', 'Fantom', 'Cronos', 'Moonbeam',
+  'Abstract', 'Katana', 'MegaETH', 'Plume', 'Plume Mainnet', 'Somnia', 'Stable', 'Tempo', '0G', 'Soneium',
+]);
+
+export function gasTierFor(chain: string): GasTier {
+  if (chain === 'Ethereum') return GAS_MAINNET;
+  if (chain === 'Bitcoin') return GAS_BTC;
+  if (CENTS_CHAINS.has(chain)) return GAS_CENTS;
+  return GAS_LOW;
+}
+
+/** The protocol's distinct chains ordered cheapest-first (snapshot order breaks ties deterministically). */
+export function chainsByCost(p: Protocol): string[] {
+  const seen = new Set<string>();
+  const unique: Array<{ chain: string; i: number; rank: number }> = [];
+  for (let i = 0; i < p.chains.length; i++) {
+    const raw = p.chains[i]?.trim() ?? '';
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    unique.push({ chain: raw, i, rank: gasTierFor(raw).rank });
+  }
+  return unique
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map((x) => x.chain);
+}
 
 export function pickChain(p: Protocol): string {
-  const cheap = p.chains.find((c) => CHEAP_CHAINS.has(c));
-  return cheap ?? p.chains[0] ?? 'its main chain';
+  return chainsByCost(p)[0] ?? 'its main chain';
 }
 
-/** Position sizing by TVL tier: test small on thin protocols, size up where exit liquidity is deep. */
-export function sizeFor(p: Protocol): string {
-  if (p.tvl_usd >= 500_000_000) return '$1,000-$5,000';
-  if (p.tvl_usd >= 100_000_000) return '$500-$2,000';
-  if (p.tvl_usd >= 25_000_000) return '$250-$1,000';
-  return '$100-$300';
-}
-
-function fill(template: string, p: Protocol): string {
-  return template
-    .replaceAll('{name}', p.name)
-    .replaceAll('{chain}', pickChain(p))
-    .replaceAll('{size}', sizeFor(p));
+function round50(n: number): number {
+  return Math.max(50, Math.round(n / 50) * 50);
 }
 
 /**
- * Seven concrete steps: set up, open the core position, keep it active,
- * build a public footprint, manage the risk, review on a schedule, and
- * keep a launch file so a claim window is never missed. The wording
- * varies with the protocol's chains, tier, age, hosted status and
- * momentum so the plan reads as written for this protocol, not pasted
- * across the board.
+ * Position sizing by TVL tier: test small on thin protocols, size up where
+ * exit liquidity is deep. Hosted protocols are halved because standalone
+ * launch probability is 15-30% rather than 100%.
  */
+export function sizeRangeFor(p: Protocol, hosted = false): { low: number; high: number } {
+  const tvl = Number.isFinite(p.tvl_usd) && p.tvl_usd > 0 ? p.tvl_usd : 0;
+  let base: { low: number; high: number };
+  if (tvl >= 500_000_000) base = { low: 1000, high: 5000 };
+  else if (tvl >= 100_000_000) base = { low: 500, high: 2000 };
+  else if (tvl >= 25_000_000) base = { low: 250, high: 1000 };
+  else base = { low: 100, high: 300 };
+  if (!hosted) return base;
+  return {
+    low: Math.max(50, round50(base.low * 0.5)),
+    high: Math.max(150, round50(base.high * 0.5)),
+  };
+}
+
+export function sizeFor(p: Protocol, hosted = false): string {
+  const s = sizeRangeFor(p, hosted);
+  return `$${s.low.toLocaleString('en-US')}-$${s.high.toLocaleString('en-US')}`;
+}
+
+/** How much recurring on-chain work a category's footprint needs: setup once, then a weekly/monthly rhythm. */
+interface CadenceProfile {
+  setupMinutes: number;
+  weeklyMinutes: number;
+  /** Baseline monthly on-chain transactions on low-gas chains (capped on L1 Ethereum/Bitcoin). */
+  txPerMonth: number;
+}
+const CADENCE: Record<string, CadenceProfile> = {
+  'Risk Curators': { setupMinutes: 20, weeklyMinutes: 5, txPerMonth: 4 },
+  Dexs: { setupMinutes: 15, weeklyMinutes: 8, txPerMonth: 6 },
+  'Onchain Capital Allocator': { setupMinutes: 20, weeklyMinutes: 5, txPerMonth: 4 },
+  RWA: { setupMinutes: 45, weeklyMinutes: 3, txPerMonth: 2 },
+  Lending: { setupMinutes: 20, weeklyMinutes: 5, txPerMonth: 5 },
+  Yield: { setupMinutes: 15, weeklyMinutes: 3, txPerMonth: 3 },
+  'Yield Aggregator': { setupMinutes: 20, weeklyMinutes: 5, txPerMonth: 4 },
+  Derivatives: { setupMinutes: 20, weeklyMinutes: 10, txPerMonth: 8 },
+  CDP: { setupMinutes: 20, weeklyMinutes: 5, txPerMonth: 5 },
+  'Basis Trading': { setupMinutes: 30, weeklyMinutes: 8, txPerMonth: 6 },
+  Chain: { setupMinutes: 20, weeklyMinutes: 8, txPerMonth: 6 },
+  'Staking Pool': { setupMinutes: 15, weeklyMinutes: 3, txPerMonth: 2 },
+  Restaking: { setupMinutes: 20, weeklyMinutes: 3, txPerMonth: 2 },
+  'Collateral Markets': { setupMinutes: 20, weeklyMinutes: 3, txPerMonth: 2 },
+  'Liquidity Manager': { setupMinutes: 15, weeklyMinutes: 5, txPerMonth: 3 },
+  'Leveraged Farming': { setupMinutes: 20, weeklyMinutes: 10, txPerMonth: 10 },
+  Farm: { setupMinutes: 15, weeklyMinutes: 5, txPerMonth: 6 },
+  'Anchor BTC': { setupMinutes: 30, weeklyMinutes: 3, txPerMonth: 2 },
+  'Decentralized BTC': { setupMinutes: 20, weeklyMinutes: 3, txPerMonth: 3 },
+  CeDeFi: { setupMinutes: 30, weeklyMinutes: 3, txPerMonth: 2 },
+  'Dual-Token Stablecoin': { setupMinutes: 20, weeklyMinutes: 5, txPerMonth: 4 },
+  'Stablecoin Wrapper': { setupMinutes: 15, weeklyMinutes: 3, txPerMonth: 3 },
+  'Prediction Market': { setupMinutes: 20, weeklyMinutes: 8, txPerMonth: 4 },
+  Payments: { setupMinutes: 15, weeklyMinutes: 5, txPerMonth: 6 },
+  Insurance: { setupMinutes: 30, weeklyMinutes: 3, txPerMonth: 2 },
+  Indexes: { setupMinutes: 15, weeklyMinutes: 3, txPerMonth: 2 },
+  'Governance Incentives': { setupMinutes: 20, weeklyMinutes: 5, txPerMonth: 5 },
+  // Card swipes are off-chain; only periodic funding/withdrawal hits on-chain gas.
+  'Crypto Card Issuer': { setupMinutes: 30, weeklyMinutes: 5, txPerMonth: 2 },
+  'OTC Marketplace': { setupMinutes: 30, weeklyMinutes: 5, txPerMonth: 2 },
+  'Interest Rate Derivatives': { setupMinutes: 20, weeklyMinutes: 5, txPerMonth: 3 },
+  'Cross Chain Bridge': { setupMinutes: 15, weeklyMinutes: 5, txPerMonth: 4 },
+  'CDP Manager': { setupMinutes: 20, weeklyMinutes: 5, txPerMonth: 3 },
+  'Uncollateralized Lending': { setupMinutes: 30, weeklyMinutes: 5, txPerMonth: 3 },
+};
+const DEFAULT_CADENCE: CadenceProfile = { setupMinutes: 20, weeklyMinutes: 5, txPerMonth: 4 };
+
+function fillTemplate(template: string, name: string, chain: string, sizeLabel: string): string {
+  return template
+    .replaceAll('{name}', name)
+    .replaceAll('{chain}', chain)
+    .replaceAll('{size}', sizeLabel);
+}
+
+function money(n: number): string {
+  return `$${Math.round(n).toLocaleString('en-US')}`;
+}
+
+function gasMoney(n: number): string {
+  if (n < 1) return `$${n.toFixed(2)}`;
+  if (n < 10) {
+    const fixed = n.toFixed(1);
+    return fixed.endsWith('.0') ? `$${Math.round(n)}` : `$${fixed}`;
+  }
+  return `$${Math.round(n)}`;
+}
+
+function usdShort(n: number): string {
+  const safe = Number.isFinite(n) && n > 0 ? n : 0;
+  if (safe >= 1e9) return `$${(safe / 1e9).toFixed(2)}B`;
+  if (safe >= 1e6) return `$${(safe / 1e6).toFixed(1)}M`;
+  return money(safe);
+}
+
+type MomentumBucket = 'surging' | 'growing' | 'steady' | 'cooling' | 'unreported';
+function momentumBucket(p: Protocol): MomentumBucket {
+  if (p.change_7d === null || !Number.isFinite(p.change_7d)) return 'unreported';
+  if (p.change_7d >= 8) return 'surging';
+  if (p.change_7d >= 2) return 'growing';
+  if (p.change_7d <= -12) return 'cooling';
+  return 'steady';
+}
+
+type AgeBucket = 'new' | 'mid' | 'seasoned' | 'unknown';
+function ageBucket(age: number | null): AgeBucket {
+  if (age === null || !Number.isFinite(age)) return 'unknown';
+  if (age < 120) return 'new';
+  if (age >= 730) return 'seasoned';
+  return 'mid';
+}
+
+/**
+ * Computes exact tranche sizes that always sum to `target`.
+ * On high-gas L1 chains with small targets, consolidates entry so gas does
+ * not consume an unreasonable fraction of capital.
+ */
+function buildTranches(target: number, mom: MomentumBucket, consolidateForGas: boolean): number[] {
+  if (consolidateForGas || target <= 100) return [target];
+  if (mom === 'surging') {
+    const t1 = Math.min(target - 50, round50(target * 0.4));
+    const t2 = Math.min(target - t1 - 50, round50(target * 0.3));
+    const t3 = target - t1 - t2;
+    return t2 > 0 && t3 > 0 ? [t1, t2, t3] : [t1, target - t1];
+  }
+  if (mom === 'growing') {
+    const t1 = Math.min(target - 50, round50(target * 0.6));
+    return [t1, target - t1];
+  }
+  if (mom === 'steady') {
+    const t1 = Math.min(target - 50, round50(target * 0.7));
+    return [t1, target - t1];
+  }
+  // cooling or unreported: small test tranche first, remainder in 1-2 gated steps.
+  const t1 = Math.min(target - 50, round50(target * 0.25));
+  const rem = target - t1;
+  if (rem >= 100) {
+    const t2 = round50(rem / 2);
+    const t3 = rem - t2;
+    if (t2 > 0 && t3 > 0) return [t1, t2, t3];
+  }
+  return [t1, rem];
+}
+
+/**
+ * Eight concrete steps built purely from this protocol's own snapshot facts:
+ * deduplicated chains (cheapest first, gas-aware L1 batching), TVL- and
+ * hosted-tiered position sizing with maturity-calibrated targets and exact
+ * tranche sums, category playbook action, unified time/gas cadence,
+ * category-appropriate public footprint, numeric TVL & cost exit triggers
+ * (with strike-1 drawdown awareness), and claim discipline.
+ */
+export function farmPlan(
+  p: Protocol,
+  ctx: { age: number | null; tier: 'watchlist' | 'early'; rank: number; hosted: boolean },
+): FarmPlan {
+  const playbook = PLAYBOOKS[p.category ?? ''] ?? DEFAULT_PLAYBOOK;
+  const watch = WATCH_SIGNALS[p.category ?? ''] ?? DEFAULT_WATCH;
+  const profile = CADENCE[p.category ?? ''] ?? DEFAULT_CADENCE;
+  const safeTvl = Number.isFinite(p.tvl_usd) && p.tvl_usd > 0 ? p.tvl_usd : 0;
+  const chains = chainsByCost(p);
+  const chain = chains[0] ?? 'its main chain';
+  const secondChain = chains[1];
+  const tier = gasTierFor(chain);
+  const size = sizeRangeFor(p, ctx.hosted);
+  const mom = momentumBucket(p);
+  const ageB = ageBucket(ctx.age);
+
+  // Target inside [size.low, size.high] aligned with maturity and momentum
+  // (no contradiction between stated target and age caution).
+  const targetRatio =
+    ageB === 'new' || ageB === 'unknown'
+      ? 0.25
+      : ageB === 'seasoned' && mom !== 'cooling'
+        ? 0.6
+        : 0.5;
+  const target = Math.min(size.high, Math.max(size.low, round50(size.low + (size.high - size.low) * targetRatio)));
+
+  // Cap recurring on-chain tx frequency on high-gas L1 chains (Ethereum/Bitcoin)
+  // so monthly gas stays proportional to position size.
+  const isHighGasChain = tier.rank >= 2;
+  const effectiveTxPerMonth = isHighGasChain ? Math.min(profile.txPerMonth, 2) : profile.txPerMonth;
+  const setupMinutes = 15 + profile.setupMinutes;
+  const monthlyGasLow = effectiveTxPerMonth * tier.low;
+  const monthlyGasHigh = effectiveTxPerMonth * tier.high;
+  const firstEntryGasLow = tier.low * (tier.rank === 2 ? 2 : 3);
+  const firstEntryGasHigh = tier.high * (tier.rank === 2 ? 2 : 3);
+  const highGasDrag = isHighGasChain && target > 0 && (firstEntryGasHigh / target > 0.08 || monthlyGasHigh / target > 0.05);
+  const consolidateForGas = highGasDrag && target <= 500;
+
+  const tranches = buildTranches(target, mom, consolidateForGas);
+  const tranche1 = tranches[0]!;
+  const hostedCapNote = ctx.hosted ? ' (halved for hosted parent-token risk)' : '';
+
+  const shareText =
+    safeTvl <= 0
+      ? 'an unverified TVL base, so keep exposure minimal'
+      : (target / safeTvl) * 100 < 0.01
+        ? `under 0.01% of its ${usdShort(safeTvl)} TVL (deep exit liquidity)`
+        : `about ${((target / safeTvl) * 100).toFixed(3)}% of its ${usdShort(safeTvl)} TVL (stage exits)`;
+
+  const chainSummary =
+    chains.length === 0
+      ? 'has no chain listed in the snapshot'
+      : chains.length === 1
+        ? `runs only on ${chain}`
+        : `runs on ${chains.slice(0, 3).join(', ')}${chains.length > 3 ? ` +${chains.length - 3} more` : ''}`;
+  const chainPlan =
+    chains.length <= 1
+      ? `budget ${tier.label} on ${chain}`
+      : `start on ${chain} (cheapest at ${tier.label})${secondChain ? `, saving ${secondChain} for follow-on activity` : ''}`;
+  const ageSummary =
+    ageB === 'unknown'
+      ? 'no listing date reported'
+      : `tracked ${ctx.age}d since ${p.listed_at}`;
+
+  // Step 1: dedicated wallet, cheapest chain, tranche-1 funding, gas reserve, unified setup budget.
+  const gasDragStep1 = highGasDrag
+    ? ` Gas drag is material at ${money(target)} on ${chain}: transact only in off-peak windows.`
+    : '';
+  const step1 = `Rank #${ctx.rank}: open a dedicated wallet for ${p.name} (${chainSummary}; ${ageSummary}). ${chainPlan.charAt(0).toUpperCase() + chainPlan.slice(1)}. Fund ${money(tranche1)} for tranche 1 (target ${money(target)} inside ${sizeFor(p, ctx.hosted)}${hostedCapNote}) plus a ${money(tier.reserve)} gas reserve. Block ${setupMinutes} min in week 0: 15 min to verify official contracts and ${profile.setupMinutes} min for Step 3.${gasDragStep1}`;
+
+  // Step 2: exact tranche pacing driven by momentum, age and gas economics.
+  let paceText: string;
+  if (consolidateForGas) {
+    const momNote =
+      mom === 'cooling'
+        ? `7d TVL fell ${Math.abs(p.change_7d!).toFixed(1)}% — wait for a neutral week (> -5%) before funding`
+        : mom === 'surging'
+          ? `7d TVL rose ${p.change_7d!.toFixed(1)}% — wait for flows to cool if another +25% week prints`
+          : mom === 'unreported'
+            ? '7d TVL is unreported — observe two weeks of live TVL before funding'
+            : `7d TVL is ${p.change_7d!.toFixed(1)}%`;
+    paceText = `On ${chain}, splitting ${money(target)} into tranches wastes gas (${gasMoney(firstEntryGasLow)}-${gasMoney(firstEntryGasHigh)} per entry), so enter in one consolidated ${money(target)} tranche (${momNote}).`;
+  } else if (mom === 'surging') {
+    const schedule =
+      tranches.length === 3
+        ? `${money(tranches[0]!)} in week 0, ${money(tranches[1]!)} in week 2, ${money(tranches[2]!)} in week 4`
+        : `${money(tranches[0]!)} in week 0 and ${money(tranches[1]!)} in week 2`;
+    paceText = `7d TVL jumped +${p.change_7d!.toFixed(1)}%, so avoid chasing: split the ${money(target)} target into ${schedule}, pausing follow-on tranches if another +25% week prints.`;
+  } else if (mom === 'growing') {
+    paceText = `7d TVL rose +${p.change_7d!.toFixed(1)}%: enter ${money(tranches[0]!)} in week 0 and the remaining ${money(tranches[1]!)} in week 2 if TVL holds, reaching the ${money(target)} target.`;
+  } else if (mom === 'steady') {
+    paceText = `7d TVL is steady (${p.change_7d!.toFixed(1)}%): deploy ${money(tranches[0]!)} in week 0 and the remaining ${money(tranches[1]!)} in week 3 to reach ${money(target)} without timing one day.`;
+  } else if (mom === 'cooling') {
+    const followOn =
+      tranches.length === 3
+        ? `${money(tranches[1]!)} then ${money(tranches[2]!)}`
+        : `${money(tranches[1]!)}`;
+    paceText = `7d TVL fell ${Math.abs(p.change_7d!).toFixed(1)}%, so start with a ${money(tranches[0]!)} test tranche only; add ${followOn} (to ${money(target)}) only after full weeks above -5% 7d change.`;
+  } else {
+    const followOn =
+      tranches.length === 3
+        ? `${money(tranches[1]!)} then ${money(tranches[2]!)}`
+        : `${money(tranches[1]!)}`;
+    paceText = `7d TVL is unreported: start with a ${money(tranches[0]!)} test tranche and add ${followOn} (to ${money(target)}) only after observing two live weeks of stable TVL.`;
+  }
+  const agePacing =
+    ageB === 'new'
+      ? ` Target is set at the lower end for a ${ctx.age}d protocol; re-check the thesis every 2 weeks.`
+      : ageB === 'seasoned'
+        ? ` At ${ctx.age}d tracked, duration in the position matters more than entry timing.`
+        : ageB === 'unknown'
+          ? ' Target is held near the lower bound until your own 2-month record builds.'
+          : ` At ${ctx.age}d tracked, standard mid-range sizing applies.`;
+  const step2 = `${paceText} A full ${money(target)} position is ${shareText}.${agePacing}`;
+
+  // Step 3: category core action using exact tranche-1 size and consistent setup/gas budget.
+  const coreSizeLabel =
+    tranche1 < target ? `${money(tranche1)} (tranche 1, scaling to ${money(target)})` : money(target);
+  const gasExecNote =
+    tier.rank >= 3
+      ? `Batch approval and deposit in a low-gas window on ${chain}: budget ${gasMoney(firstEntryGasLow)}-${gasMoney(firstEntryGasHigh)} all-in.`
+      : tier.rank === 2
+        ? `Wait for low mempool congestion on ${chain}: budget ${gasMoney(firstEntryGasLow)}-${gasMoney(firstEntryGasHigh)} for initial moves.`
+        : `Complete approval and first use in one sitting on ${chain} (${gasMoney(firstEntryGasLow)}-${gasMoney(firstEntryGasHigh)} total gas).`;
+  const step3 = `${fillTemplate(playbook.core, p.name, chain, coreSizeLabel)} Uses the ${profile.setupMinutes} min core setup from Step 1 ${playbook.setupWork}. ${gasExecNote}`;
+
+  // Step 4: recurring cadence using single-source weeklyMinutes and effectiveTxPerMonth.
+  const batchCadenceNote =
+    isHighGasChain && effectiveTxPerMonth < profile.txPerMonth
+      ? ` Capped to ~${effectiveTxPerMonth} on-chain tx/month on ${chain} to avoid gas drag (batch actions monthly).`
+      : '';
+  const extraWatch =
+    mom === 'cooling'
+      ? ' While TVL is cooling, check twice weekly and pause additions until 7d flow turns neutral.'
+      : ageB === 'new'
+        ? ' Pair weekly checks with a 10-min bi-weekly thesis check during months 1-2.'
+        : ' Run checks on a fixed weekday so activity looks organic rather than bursty.';
+  const step4 = `${playbook.cadence} Budget ~${profile.weeklyMinutes} min/week and ~${effectiveTxPerMonth} on-chain tx/month (${gasMoney(monthlyGasLow)}-${gasMoney(monthlyGasHigh)}/month on ${chain}), logging TVL vs. ${usdShort(safeTvl)}.${batchCadenceNote}${extraWatch}`;
+
+  // Step 5: monthly review, gated scale-up (respecting cap & hosted status), multi-chain split.
+  const scaleStep = round50(target * 0.25);
+  const scaleRule = ctx.hosted
+    ? `Because TVL is hosted on a parent protocol, do not scale above ${money(size.high)}; track parent announcements in the same review since value may accrue there first.`
+    : `Scale by ${money(scaleStep)} only after two clean reviews and never past the ${money(size.high)} cap; any failed review freezes additions for 30 days.`;
+  const multiChainNote =
+    chains.length >= 3 && secondChain
+      ? ` From month 2, route ~30% of top-ups via ${secondChain} while keeping the core balance on ${chain}.`
+      : chains.length === 2 && secondChain
+        ? ` Monthly, run one small core action on ${secondChain} so both chains carry history.`
+        : ` Single-chain exposure on ${chain}: keep the ${money(tier.reserve)} reserve intact so congestion never delays an exit.`;
+  const step5 = `Run a 15-min monthly review tracking TVL vs. ${usdShort(safeTvl)}, position health, and launch signals (${watch}). ${scaleRule}${multiChainNote}`;
+
+  // Step 6: category-realistic public/ecosystem footprint (no fabricated governance forums on custodial products).
+  const tierContext =
+    ctx.tier === 'watchlist'
+      ? `Watchlist-tier TVL (rank #${ctx.rank}) means any future distribution will be crowded — steady duration beats late size.`
+      : `Early-tier TVL (rank #${ctx.rank}) rewards a modest, consistent footprint built before wider attention.`;
+  let footprint: string;
+  if (playbook.channelStyle === 'custodial') {
+    footprint = `Follow ${p.name}'s official status page, issuer notices and product changelog (~15 min initial setup, 5 min/month), enrolling in any verified loyalty or early-user waitlist only via the official domain.`;
+  } else if (ageB === 'new') {
+    footprint = `While ${p.name} is young (${ctx.age}d), check if it runs an official community channel, forum or testnet (~20 min once, 10 min/month) and log participation where tokenless users have a verifiable role.`;
+  } else if (ageB === 'seasoned') {
+    footprint = `After ${ctx.age}d without a token, check whether ${p.name} hosts an official governance forum, Snapshot space or community calls (~20 min once, 10 min/month) and participate where tokenless users are eligible.`;
+  } else {
+    footprint = `Check whether ${p.name} maintains an official forum, Discord or verified quest portal (~20 min once, 10 min/month); pair on-chain capital with dated community participation where available.`;
+  }
+  const step6 = `${footprint} ${tierContext}`;
+
+  // Step 7: category risk + unified numeric exit triggers + strike-1 drawdown awareness.
+  const exitFloor = usdShort(safeTvl * 0.75);
+  const strikeOneNote =
+    p.change_7d !== null && Number.isFinite(p.change_7d) && p.change_7d <= -15
+      ? ` Note: this snapshot's ${p.change_7d.toFixed(1)}% 7d drop already counts as strike 1.`
+      : '';
+  const step7 = `${playbook.risk} Numeric exit triggers: review for full exit if TVL drops below ${exitFloor} (-25% from ${usdShort(safeTvl)}), if two separate -15% 7d drops print within 30 days, or if cumulative gas plus slippage exceeds 3% of the ${money(target)} target (hard cap ${money(size.high)}).${strikeOneNote}`;
+
+  // Step 8: launch file & claim discipline.
+  const claimNote = ctx.hosted
+    ? 'Log the parent protocol\'s official channels in the same file; any distribution may route through the parent claim contract.'
+    : ctx.tier === 'watchlist'
+      ? 'Claim only via official domain links and verify the claim contract address against two independent sources before signing.'
+      : 'Claim only via official domain links; smaller pre-token protocols are prime targets for drainer clone pages.';
+  const step8 = `Keep a one-page launch file for ${p.name} (10 min setup, 5 min/month): wallet address, tranche dates/amounts, and verified URLs. Snapshots typically precede token announcements, so do not rotate wallets late and keep ${money(tier.reserve)} of gas ready on ${chain} for claims. ${claimNote}`;
+
+  return {
+    steps: [step1, step2, step3, step4, step5, step6, step7, step8],
+    position_low_usd: size.low,
+    position_high_usd: size.high,
+    setup_minutes: setupMinutes,
+    weekly_minutes: profile.weeklyMinutes,
+    tx_per_month: effectiveTxPerMonth,
+    gas_per_tx_low_usd: tier.low,
+    gas_per_tx_high_usd: tier.high,
+    monthly_gas_low_usd: Math.round(monthlyGasLow * 100) / 100,
+    monthly_gas_high_usd: Math.round(monthlyGasHigh * 100) / 100,
+    primary_chain: chain,
+  };
+}
+
 export function farmSteps(
   p: Protocol,
   ctx: { age: number | null; tier: 'watchlist' | 'early'; rank: number; hosted: boolean },
 ): string[] {
-  const playbook = PLAYBOOKS[p.category ?? ''] ?? DEFAULT_PLAYBOOK;
-  const coreTime = CORE_TIME[p.category ?? ''] ?? DEFAULT_CORE_TIME;
-  const watch = WATCH_SIGNALS[p.category ?? ''] ?? DEFAULT_WATCH;
-  const chain = pickChain(p);
-  const cheap = CHEAP_CHAINS.has(chain);
-  const gasNote = cheap ? 'a few cents of gas per transaction' : 'budget $5-$20 of gas per transaction and batch actions';
-  const momentum =
-    p.change_7d === null
-      ? 'its seven-day change is unreported, so size the first tranche at the low end'
-      : p.change_7d >= 8
-        ? `its TVL grew ${p.change_7d.toFixed(1)}% this week, so enter in two tranches a week apart rather than chasing the spike`
-        : p.change_7d <= -12
-          ? `its TVL fell ${Math.abs(p.change_7d).toFixed(1)}% this week, so start at half size and add only if TVL stabilises`
-          : 'its TVL is broadly steady this week, so a single first tranche is reasonable';
-  const horizon = ctx.tier === 'watchlist' ? 'This protocol is on the snapshot watchlist: size it as a core position, not a lottery ticket.' : 'This protocol sits below the watchlist floor: treat it as an early position and keep the test tranche small.';
-  const footprint =
-    ctx.age !== null && ctx.age < 120
-      ? `Build the public footprint while the protocol is young: join its forum or Discord in week one, complete any testnet or quest tasks (30 minutes once), and be an early, recognisable address before any usage program is designed. ${horizon}`
-      : ctx.age !== null && ctx.age >= 730
-        ? `Build the public footprint around the position: this protocol has run for years with no token recorded, so its governance forum, delegate pages and community calls are where a future distribution would look first; vote or comment where a tokenless user can (30 minutes once, then 10 minutes a month). ${horizon}`
-        : `Build the public footprint around the position: follow the protocol's governance forum, vote or comment where a tokenless user can, and complete any official quests or testnet tasks (30 minutes once, then 10 minutes a month). ${horizon}`;
-  const hostedNote = ctx.hosted
-    ? ' Because this TVL is hosted on a parent protocol, follow the parent\'s announcements as well: launch value may accrue there first.'
-    : '';
-  const claimNote = ctx.hosted
-    ? ' Track the parent protocol\'s token announcements too; a distribution may run through the parent\'s claim page.'
-    : ctx.tier === 'watchlist'
-      ? ' A watchlist protocol\'s launch would likely be widely covered, but claim only through links from its official site.'
-      : ' Claim only through links from the protocol\'s official site; early protocols attract impersonator claim pages.';
-  return [
-    `Set up a wallet on ${chain} and fund it with ${sizeFor(p)} plus gas (${gasNote}); use a dedicated farming wallet, and spend 15 minutes verifying the protocol's contract addresses from its official site before signing anything.`,
-    `${fill(playbook.core, p)} ${fill(coreTime, p)}`,
-    fill(playbook.cadence, p),
-    footprint + hostedNote,
-    `${fill(playbook.risk, p)} Entry timing: ${momentum}.`,
-    `Review monthly for 15 minutes: check TVL trend, your position's health and any launch signals. Watch for ${watch}. Scale up only after two clean reviews; exit fully if the protocol records a token launch you do not want to hold through.`,
-    `Keep a one-page launch file for ${p.name} (10 minutes to set up, 5 minutes a month to update): the wallet addresses you farmed with, first-deposit dates and the protocol's official channels. If a token is announced, snapshots are usually taken before the announcement and claim windows run days to weeks, so the history built in steps 2-4 is what counts; do not move funds to a fresh wallet in the final month.${claimNote}`,
-  ];
+  return farmPlan(p, ctx).steps;
 }
